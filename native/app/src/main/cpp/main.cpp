@@ -22,6 +22,7 @@ struct State {
   Scene scene;
   Renderer ren;
   UI ui;
+  Player player;
   Settings set, def;
   float fps = 60;
   Touch mt, lt;  // move (left half) and look (right half)
@@ -145,17 +146,22 @@ void android_main(android_app* app) {
 
     float mx = 0, my = 0;
     if (S.mt.id >= 0) {
-      mx = (S.mt.x - S.mt.sx) / 110.f;
-      my = (S.mt.y - S.mt.sy) / 110.f;
+      float R = 44.f * UI::fsFor(S.w, S.h);
+      mx = (S.mt.x - S.mt.sx) / R;
+      my = (S.mt.y - S.mt.sy) / R;
       float len = sqrtf(mx * mx + my * my);
       if (len > 1) { mx /= len; my /= len; }
     }
     const float speed = 4.f;
-    S.cam.x += (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
-    S.cam.z += (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
+    float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
+    float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
+    stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.jumpHeld);
 
     S.ren.draw(S.scene, S.cam, S.w, S.h, S.set);
-    S.ui.frame(S.set, S.w, S.h, S.fps);
+    StickView sv;
+    sv.on = S.mt.id >= 0;
+    sv.sx = S.mt.sx; sv.sy = S.mt.sy; sv.x = S.mt.x; sv.y = S.mt.y;
+    S.ui.frame(S.set, S.w, S.h, S.fps, sv);
     eglSwapBuffers(S.dpy, S.surf);
   }
 }

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 static const char* UI_VS = R"(#version 300 es
 layout(location=0) in vec2 aP;
@@ -27,7 +28,10 @@ in vec4 vC;
 uniform sampler2D uTex;
 out vec4 o;
 void main() {
-  float a = texture(uTex, vUV).r;
+  float t = texture(uTex, vec2(max(vUV.x, 0.0), vUV.y)).r;
+  vec2 p = vec2(vUV.x + 1.5, vUV.y - 0.5) * 2.0;
+  float c = smoothstep(1.0, 0.92, length(p));
+  float a = (vUV.x < -0.5) ? c : t;
   o = vec4(vC.rgb, vC.a * a);
 }
 )";
@@ -67,6 +71,11 @@ static void quad(std::vector<float>& v, float x, float y, float w, float h,
 static void rect(std::vector<float>& v, float x, float y, float w, float h, const float* c) {
   float u = (95 * 8 + 4) / ATLAS_W;
   quad(v, x, y, w, h, u, 0.5f, u, 0.5f, c);
+}
+
+// circle: uses u in [-2,-1] as a marker, the shader draws the round shape
+static void circle(std::vector<float>& v, float cx, float cy, float r, const float* c) {
+  quad(v, cx - r, cy - r, 2 * r, 2 * r, -2.f, 0.f, -1.f, 1.f, c);
 }
 
 static void text(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c) {
@@ -111,9 +120,21 @@ void UI::init() {
   glBindVertexArray(0);
 
   uiId = -1; pressed = held = dirty = false; activeSlider = -1;
+  jumpId = -1; jumpHeld = false;
+}
+
+int UI::fsFor(int w, int h) {
+  return std::max(2, (int)(std::min(w, h) / 540.f * 1.5f + 0.5f));
 }
 
 bool UI::down(int id, float x, float y) {
+  {
+    float dx = x - jumpC[0], dy = y - jumpC[1];
+    if (jumpC[2] > 0 && jumpId < 0 && dx * dx + dy * dy <= jumpC[2] * jumpC[2]) {
+      jumpId = id; jumpHeld = true;
+      return true;
+    }
+  }
   bool hit = (x >= btnR[0] && x <= btnR[0] + btnR[2] && y >= btnR[1] && y <= btnR[1] + btnR[3]) ||
              (open && x >= panR[0] && x <= panR[0] + panR[2] && y >= panR[1] && y <= panR[1] + panR[3]);
   if (!hit || uiId >= 0) return false;
@@ -127,6 +148,7 @@ void UI::move(int id, float x, float y) {
 }
 
 bool UI::up(int id) {
+  if (id == jumpId) { jumpId = -1; jumpHeld = false; return true; }
   if (id != uiId) return false;
   uiId = -1; held = false; activeSlider = -1;
   if (dirty && cur) saveSettings(savePath, *cur);
@@ -134,21 +156,41 @@ bool UI::up(int id) {
   return true;
 }
 
-void UI::cancel() { up(uiId); }
+void UI::cancel() { jumpId = -1; jumpHeld = false; up(uiId); }
 
-void UI::frame(Settings& s, int w, int h, float fps) {
+void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   cur = &s;
   bool press = pressed;
   pressed = false;
   v.clear();
 
-  const int fs = std::max(2, (int)(std::min(w, h) / 540.f * 1.5f + 0.5f));
+  const int fs = fsFor(w, h);
   const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
   const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f}, BTN[4] = {0.22f, 0.22f, 0.26f, 0.95f};
   const float ON[4] = {0.17f, 0.5f, 0.97f, 1}, TRACK[4] = {0.1f, 0.1f, 0.12f, 0.95f};
   auto hit = [&](float x, float y, float bw, float bh) {
     return qx >= x && qx <= x + bw && qy >= y && qy <= y + bh;
   };
+
+  // on-screen joystick (appears where your left thumb lands) and jump button
+  const float JR = 44.f * fs;
+  float scx, scy, kx, ky;
+  if (st.on) {
+    scx = st.sx; scy = st.sy;
+    float dx = st.x - st.sx, dy = st.y - st.sy, l = sqrtf(dx * dx + dy * dy);
+    if (l > JR) { dx *= JR / l; dy *= JR / l; }
+    kx = scx + dx; ky = scy + dy;
+  } else {
+    scx = std::max(JR * 1.6f, w * 0.14f); scy = h - JR * 1.8f;
+    kx = scx; ky = scy;
+  }
+  const float HB[4] = {1, 1, 1, st.on ? 0.22f : 0.12f}, HK[4] = {1, 1, 1, st.on ? 0.55f : 0.3f};
+  circle(v, scx, scy, JR, HB);
+  circle(v, kx, ky, JR * 0.42f, HK);
+  jumpC[0] = w - JR * 1.9f; jumpC[1] = h - JR * 1.9f; jumpC[2] = JR * 0.8f;
+  const float JB[4] = {1, 1, 1, jumpHeld ? 0.5f : 0.25f};
+  circle(v, jumpC[0], jumpC[1], jumpC[2], JB);
+  text(v, jumpC[0] - 2 * cw, jumpC[1] - ch / 2, "JUMP", fs, WHITE);
 
   // settings button
   float bx = pad, by = pad, bw = 8 * cw + 2 * pad, bh = ch + 2 * pad;

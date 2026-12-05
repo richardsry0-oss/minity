@@ -28,6 +28,12 @@ struct Settings {
 struct Quality { float scale; int shadowSize; int pcf; int spec; };
 Quality qualityInfo(int q);
 
+struct Player { float vy = 0; bool ground = true; };
+struct StickView { bool on = false; float sx = 0, sy = 0, x = 0, y = 0; };
+
+// physics.cpp: walk, jump, land on boxes, get blocked by walls
+void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, float dt, bool jump);
+
 // scene.cpp
 bool loadScene(AAssetManager* am, const char* file, Scene& out);
 
@@ -56,7 +62,8 @@ struct Renderer {
 // ui.cpp: tiny touch UI drawn with OpenGL (settings button + panel)
 struct UI {
   void init();
-  void frame(Settings& s, int w, int h, float fps);
+  void frame(Settings& s, int w, int h, float fps, const StickView& st);
+  static int fsFor(int w, int h);
   bool down(int id, float x, float y);   // true = the UI took this touch
   void move(int id, float x, float y);
   bool up(int id);
@@ -73,5 +80,8 @@ struct UI {
   int activeSlider = -1;
   float btnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0};
   Settings* cur = nullptr;
+  int jumpId = -1;
+  bool jumpHeld = false;
+  float jumpC[3] = {0, 0, 0};
   std::vector<float> v;
 };
