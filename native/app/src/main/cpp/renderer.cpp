@@ -229,6 +229,34 @@ static Mesh makeSphere() {
   return makeMesh(v, idx);
 }
 
+static Mesh makeCapsule() {
+  // radius 0.3, total height 1.8, feet at y = 0
+  const int S = 12, L = 24;
+  const float PI = 3.14159265f, R = 0.3f, H = 1.8f, off = H / 2 - R;
+  std::vector<float> v;
+  std::vector<unsigned short> idx;
+  int rings = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int a0 = pass == 0 ? 0 : S / 2, a1 = pass == 0 ? S / 2 : S;
+    for (int a = a0; a <= a1; a++, rings++) {
+      float th = a * PI / S, y0 = (pass == 0 ? off : -off) + H / 2;
+      for (int b = 0; b <= L; b++) {
+        float ph = b * 2 * PI / L;
+        float x = sinf(th) * cosf(ph), y = cosf(th), z = sinf(th) * sinf(ph);
+        v.push_back(x * R); v.push_back(y * R + y0); v.push_back(z * R);
+        v.push_back(x); v.push_back(y); v.push_back(z);
+      }
+    }
+  }
+  for (int a = 0; a < rings - 1; a++)
+    for (int b = 0; b < L; b++) {
+      unsigned short i0 = (unsigned short)(a * (L + 1) + b), i1 = (unsigned short)(i0 + L + 1);
+      unsigned short t[6] = {i0, i1, (unsigned short)(i0 + 1), (unsigned short)(i0 + 1), i1, (unsigned short)(i1 + 1)};
+      for (int k = 0; k < 6; k++) idx.push_back(t[k]);
+    }
+  return makeMesh(v, idx);
+}
+
 // ---- small column-major matrix helpers ----
 static void mul(float* o, const float* a, const float* b) {
   for (int c = 0; c < 4; c++)
@@ -263,6 +291,13 @@ static void modelM(float* m, float tx, float ty, float tz, float sx, float sy, f
   for (int i = 0; i < 16; i++) m[i] = 0;
   m[0] = sx; m[5] = sy; m[10] = sz; m[15] = 1;
   m[12] = tx; m[13] = ty; m[14] = tz;
+}
+
+static void modelRY(float* m, float tx, float ty, float tz, float sx, float sy, float sz, float yaw) {
+  float c = cosf(yaw), s = sinf(yaw);
+  for (int i = 0; i < 16; i++) m[i] = 0;
+  m[0] = c * sx; m[2] = -s * sx; m[5] = sy; m[8] = s * sz; m[10] = c * sz;
+  m[12] = tx; m[13] = ty; m[14] = tz; m[15] = 1;
 }
 
 static void cross3(float* o, const float* a, const float* b) {
@@ -340,10 +375,11 @@ bool Renderer::init() {
   if (!objProg || !skyProg || !depthProg || !presentProg) return false;
   cube = makeCube();
   sphere = makeSphere();
+  capsule = makeCapsule();
   return true;
 }
 
-void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st) {
+void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st, const PlayerPose& pose) {
   const float PI = 3.14159265f;
   const Quality q = qualityInfo(st.quality);
   int rw = std::max(1, (int)(w * q.scale)), rh = std::max(1, (int)(h * q.scale));
@@ -374,6 +410,30 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   viewM(V, r, u, f, e);
   mul(VP, P, V);
 
+  // everything that gets drawn: scene objects + the player capsule
+  struct Item { const Mesh* m; float M[16]; float col[3]; };
+  std::vector<Item> items;
+  for (const Obj& o : sc.objs) {
+    Item it;
+    it.m = &meshFor(o);
+    modelRY(it.M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2], 0);
+    for (int i = 0; i < 3; i++) it.col[i] = o.col[i];
+    items.push_back(it);
+  }
+  if (pose.visible) {
+    Item body;
+    body.m = &capsule;
+    modelRY(body.M, pose.x, pose.y, pose.z, 1, 1, 1, pose.yaw);
+    for (int i = 0; i < 3; i++) body.col[i] = sc.player.col[i];
+    items.push_back(body);
+    Item visor;  // dark strip so you can see which way it faces
+    visor.m = &cube;
+    modelRY(visor.M, pose.x - 0.27f * sinf(pose.yaw), pose.y + 1.4f, pose.z - 0.27f * cosf(pose.yaw),
+            0.34f, 0.14f, 0.12f, pose.yaw);
+    visor.col[0] = 0.08f; visor.col[1] = 0.08f; visor.col[2] = 0.1f;
+    items.push_back(visor);
+  }
+
   // ---- 1) shadow pass (sun's point of view, follows the camera) ----
   if (useSh) {
     float lf[3] = {-sd[0], -sd[1], -sd[2]};
@@ -396,12 +456,10 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
     glUseProgram(depthProg);
     glUniformMatrix4fv(U(depthProg, "uLVP"), 1, GL_FALSE, LVP);
     GLint dM = U(depthProg, "uM");
-    for (const Obj& o : sc.objs) {
-      modelM(M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2]);
-      glUniformMatrix4fv(dM, 1, GL_FALSE, M);
-      const Mesh& m = meshFor(o);
-      glBindVertexArray(m.vao);
-      glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, 0);
+    for (const Item& it : items) {
+      glUniformMatrix4fv(dM, 1, GL_FALSE, it.M);
+      glBindVertexArray(it.m->vao);
+      glDrawElements(GL_TRIANGLES, it.m->count, GL_UNSIGNED_SHORT, 0);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
   }
@@ -447,13 +505,11 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   glBindVertexArray(cube.vao);
   glDrawElements(GL_TRIANGLES, cube.count, GL_UNSIGNED_SHORT, 0);
 
-  for (const Obj& o : sc.objs) {
-    const Mesh& m = meshFor(o);
-    modelM(M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2]);
-    glUniformMatrix4fv(oM, 1, GL_FALSE, M);
-    glUniform3fv(oC, 1, o.col);
-    glBindVertexArray(m.vao);
-    glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, 0);
+  for (const Item& it : items) {
+    glUniformMatrix4fv(oM, 1, GL_FALSE, it.M);
+    glUniform3fv(oC, 1, it.col);
+    glBindVertexArray(it.m->vao);
+    glDrawElements(GL_TRIANGLES, it.m->count, GL_UNSIGNED_SHORT, 0);
   }
 
   // ---- 3) put the scene texture on the screen ----

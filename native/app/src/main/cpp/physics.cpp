@@ -5,7 +5,7 @@
 // Boxes (cubes and spheres use their bounding box) block you from the side
 // and you can land on top of them.
 static const float EYE = 1.6f, RADIUS = 0.3f, BODY = 1.8f, STEP = 0.35f;
-static const float GRAVITY = 20.f, JUMP_SPEED = 7.5f;
+static const float GRAVITY = 20.f;
 
 static bool blocked(const Scene& sc, float x, float z, float feet) {
   for (const Obj& o : sc.objs) {
@@ -19,7 +19,7 @@ static bool blocked(const Scene& sc, float x, float z, float feet) {
   return false;
 }
 
-void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, float dt, bool jump) {
+void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, float dt, bool jump, float jumpSpeed) {
   float feet = cam.y - EYE;
 
   // sideways: each axis on its own so you slide along walls
@@ -38,7 +38,7 @@ void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, flo
       floorY = top;
   }
 
-  if (jump && p.ground) { p.vy = JUMP_SPEED; p.ground = false; }
+  if (jump && p.ground) { p.vy = jumpSpeed; p.ground = false; }
   p.vy -= GRAVITY * dt;
   float nf = feet + p.vy * dt;
   if (nf <= floorY) {

@@ -24,13 +24,14 @@ static void parseColor(const string& s, float* c) {
     if (s == n.n) { c[0] = n.r; c[1] = n.g; c[2] = n.b; return; }
 }
 
-bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
-  AAsset* a = AAssetManager_open(am, file, AASSET_MODE_BUFFER);
+// Runs one script file. "load other.txt" runs another script from assets.
+static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth) {
+  if (depth > 4) return false;
+  AAsset* a = AAssetManager_open(am, file.c_str(), AASSET_MODE_BUFFER);
   if (!a) return false;
   string txt((const char*)AAsset_getBuffer(a), AAsset_getLength(a));
   AAsset_close(a);
 
-  sc.objs.clear();
   istringstream in(txt);
   string line;
   while (getline(in, line)) {
@@ -38,24 +39,41 @@ bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
     vector<string> p;
     string w;
     while (ss >> w) p.push_back(w);
-    if (p.empty()) continue;
+    if (p.empty() || p[0][0] == '#') continue;  // blank line or comment
 
-    Obj* o = nullptr;
-    if (p.size() >= 2)
-      for (Obj& x : sc.objs) if (x.name == p[1]) o = &x;
-
-    if (p[0] == "make" && p.size() >= 3) {
-      Obj n; n.name = p[1]; n.type = p[2];
-      sc.objs.push_back(n);
-    } else if (p[0] == "move" && p.size() >= 5 && o) {
-      for (int i = 0; i < 3; i++) o->pos[i] += num(p[i + 2]);
-    } else if (p[0] == "scale" && p.size() >= 5 && o) {
-      for (int i = 0; i < 3; i++) o->scl[i] = num(p[i + 2]);
-    } else if (p[0] == "color" && p.size() >= 3 && o) {
-      parseColor(p[2], o->col);
+    if (p[0] == "load" && p.size() >= 2) {
+      runScript(am, p[1], sc, depth + 1);
+    } else if (p[0] == "player" && p.size() >= 3) {
+      PlayerCfg& pl = sc.player;
+      if (p[1] == "color") parseColor(p[2], pl.col);
+      else if (p[1] == "speed") pl.speed = num(p[2]);
+      else if (p[1] == "jump") pl.jump = num(p[2]);
+      else if (p[1] == "spawn" && p.size() >= 5) for (int i = 0; i < 3; i++) pl.spawn[i] = num(p[i + 2]);
+    } else if (p[0] == "camera" && p.size() >= 2) {
+      if (p[1] == "first") sc.player.third = false;
+      else if (p[1] == "third") {
+        sc.player.third = true;
+        if (p.size() >= 3) sc.player.camDist = num(p[2]);
+      }
     } else if (p[0] == "sun" && p.size() >= 3) {
       sc.sunElev = num(p[1]); sc.sunAz = num(p[2]);
+    } else if (p[0] == "make" && p.size() >= 3) {
+      Obj n; n.name = p[1]; n.type = p[2];
+      sc.objs.push_back(n);
+    } else if (p.size() >= 2) {
+      Obj* o = nullptr;
+      for (Obj& x : sc.objs) if (x.name == p[1]) o = &x;
+      if (!o) continue;
+      if (p[0] == "move" && p.size() >= 5) for (int i = 0; i < 3; i++) o->pos[i] += num(p[i + 2]);
+      else if (p[0] == "scale" && p.size() >= 5) for (int i = 0; i < 3; i++) o->scl[i] = num(p[i + 2]);
+      else if (p[0] == "color" && p.size() >= 3) parseColor(p[2], o->col);
     }
   }
   return true;
+}
+
+bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
+  sc.objs.clear();
+  sc.player = PlayerCfg();
+  return runScript(am, file, sc, 0);
 }

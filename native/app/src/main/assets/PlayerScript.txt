@@ -1,0 +1,6 @@
+# PlayerScript - controls the Capsule you play as
+player color orange
+player speed 5
+player jump 8
+player spawn 0 0 6
+camera third 5

@@ -1,3 +1,5 @@
+load PlayerScript.txt
+
 sun 25 150
 make box cube
 move box 1 0 0

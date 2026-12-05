@@ -3,6 +3,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include "engine.h"
 
@@ -23,6 +24,8 @@ struct State {
   Renderer ren;
   UI ui;
   Player player;
+  bool spawned = false;
+  float face = 0;
   Settings set, def;
   float fps = 60;
   Touch mt, lt;  // move (left half) and look (right half)
@@ -68,6 +71,12 @@ static void onCmd(android_app* app, int32_t cmd) {
         std::string path = std::string(app->activity->internalDataPath) + "/settings.txt";
         S.set = S.def;
         loadSettings(path, S.set);
+        if (!S.spawned) {  // PlayerScript decides where you start
+          S.cam.x = S.scene.player.spawn[0];
+          S.cam.y = S.scene.player.spawn[1] + 1.6f;
+          S.cam.z = S.scene.player.spawn[2];
+          S.spawned = true;
+        }
         S.ui.def = S.def;
         S.ui.savePath = path;
         S.ui.init();
@@ -152,12 +161,35 @@ void android_main(android_app* app) {
       float len = sqrtf(mx * mx + my * my);
       if (len > 1) { mx /= len; my /= len; }
     }
-    const float speed = 4.f;
+    const float speed = S.scene.player.speed;
+    const float PI = 3.14159265f;
     float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
     float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
-    stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.jumpHeld);
+    stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.jumpHeld, S.scene.player.jump);
 
-    S.ren.draw(S.scene, S.cam, S.w, S.h, S.set);
+    // turn the capsule toward where it is walking
+    if (dx * dx + dz * dz > 1e-8f) {
+      float diff = atan2f(-dx, -dz) - S.face;
+      while (diff > PI) diff -= 2 * PI;
+      while (diff < -PI) diff += 2 * PI;
+      S.face += diff * std::min(1.f, 12.f * dt);
+    }
+    PlayerPose pose;
+    pose.visible = S.scene.player.third;
+    pose.x = S.cam.x; pose.y = S.cam.y - 1.6f; pose.z = S.cam.z; pose.yaw = S.face;
+
+    // third person: camera floats behind the capsule
+    Camera view = S.cam;
+    if (S.scene.player.third) {
+      float cp = cosf(S.cam.pitch), sp = sinf(S.cam.pitch);
+      float fx = -sinf(S.cam.yaw) * cp, fy = sp, fz = -cosf(S.cam.yaw) * cp;
+      float d = S.scene.player.camDist;
+      view.x = S.cam.x - fx * d;
+      view.y = std::max(0.3f, S.cam.y - 0.4f - fy * d);
+      view.z = S.cam.z - fz * d;
+    }
+
+    S.ren.draw(S.scene, view, S.w, S.h, S.set, pose);
     StickView sv;
     sv.on = S.mt.id >= 0;
     sv.sx = S.mt.sx; sv.sy = S.mt.sy; sv.x = S.mt.x; sv.y = S.mt.y;
