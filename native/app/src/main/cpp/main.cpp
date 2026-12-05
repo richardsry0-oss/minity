@@ -21,6 +21,9 @@ struct State {
   Camera cam;
   Scene scene;
   Renderer ren;
+  UI ui;
+  Settings set, def;
+  float fps = 60;
   Touch mt, lt;  // move (left half) and look (right half)
 };
 static State S;
@@ -28,17 +31,11 @@ static State S;
 static bool initEGL(ANativeWindow* win) {
   S.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   eglInitialize(S.dpy, nullptr, nullptr);
+  const EGLint a[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
   EGLConfig cfg = nullptr;
   EGLint n = 0;
-  const int tries[2] = {4, 0};
-  for (int samples : tries) {
-    const EGLint a[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_DEPTH_SIZE, 24,
-                        EGL_SAMPLE_BUFFERS, samples ? 1 : 0, EGL_SAMPLES, samples, EGL_NONE};
-    n = 0;
-    if (eglChooseConfig(S.dpy, a, &cfg, 1, &n) && n > 0) break;
-  }
-  if (n == 0) return false;
+  if (!eglChooseConfig(S.dpy, a, &cfg, 1, &n) || n == 0) return false;
   S.surf = eglCreateWindowSurface(S.dpy, cfg, win, nullptr);
   const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   S.ctx = eglCreateContext(S.dpy, cfg, EGL_NO_CONTEXT, ca);
@@ -63,6 +60,16 @@ static void onCmd(android_app* app, int32_t cmd) {
       eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
       if (S.ren.init()) {
         loadScene(app->activity->assetManager, "game.txt", S.scene);
+        // defaults come from game.txt, saved settings (if any) win
+        S.def = Settings();
+        S.def.sunElev = S.scene.sunElev;
+        S.def.sunAz = S.scene.sunAz;
+        std::string path = std::string(app->activity->internalDataPath) + "/settings.txt";
+        S.set = S.def;
+        loadSettings(path, S.set);
+        S.ui.def = S.def;
+        S.ui.savePath = path;
+        S.ui.init();
         S.active = true;
       }
     }
@@ -81,6 +88,7 @@ static int32_t onInput(android_app*, AInputEvent* e) {
   if (act == AMOTION_EVENT_ACTION_DOWN || act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
     int id = AMotionEvent_getPointerId(e, idx);
     float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
+    if (S.ui.down(id, x, y)) return 1;  // touch landed on the UI
     Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y;
     if (x < S.w / 2.f && S.mt.id < 0) S.mt = t;
     else if (S.lt.id < 0) S.lt = t;
@@ -89,6 +97,7 @@ static int32_t onInput(android_app*, AInputEvent* e) {
     for (size_t i = 0; i < n; i++) {
       int id = AMotionEvent_getPointerId(e, i);
       float x = AMotionEvent_getX(e, i), y = AMotionEvent_getY(e, i);
+      S.ui.move(id, x, y);
       if (id == S.mt.id) { S.mt.x = x; S.mt.y = y; }
       else if (id == S.lt.id) {
         S.cam.yaw -= (x - S.lt.x) * 0.005f;
@@ -99,9 +108,11 @@ static int32_t onInput(android_app*, AInputEvent* e) {
       }
     }
   } else if (act == AMOTION_EVENT_ACTION_CANCEL) {
+    S.ui.cancel();
     S.mt.id = -1; S.lt.id = -1;
   } else if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_POINTER_UP) {
     int id = AMotionEvent_getPointerId(e, idx);
+    S.ui.up(id);
     if (id == S.mt.id) S.mt.id = -1;
     if (id == S.lt.id) S.lt.id = -1;
   }
@@ -127,6 +138,7 @@ void android_main(android_app* app) {
     float dt = std::chrono::duration<float>(now - last).count();
     last = now;
     if (dt > 0.1f) dt = 0.1f;
+    if (dt > 0.0001f) S.fps = S.fps * 0.95f + (1.f / dt) * 0.05f;
 
     eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
@@ -142,7 +154,8 @@ void android_main(android_app* app) {
     S.cam.x += (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
     S.cam.z += (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
 
-    S.ren.draw(S.scene, S.cam, S.w, S.h);
+    S.ren.draw(S.scene, S.cam, S.w, S.h, S.set);
+    S.ui.frame(S.set, S.w, S.h, S.fps);
     eglSwapBuffers(S.dpy, S.surf);
   }
 }

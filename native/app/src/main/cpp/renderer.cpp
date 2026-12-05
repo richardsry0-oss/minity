@@ -1,10 +1,19 @@
 #include "engine.h"
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "minity", __VA_ARGS__)
+
+Quality qualityInfo(int q) {
+  //                          scale  shadow  pcf  specular
+  static const Quality T[4] = {{.5f, 0, 0, 0}, {.75f, 1024, 0, 1}, {1.f, 2048, 1, 1}, {1.25f, 4096, 2, 1}};
+  if (q < 0) q = 0;
+  if (q > 3) q = 3;
+  return T[q];
+}
 
 static const char* OBJ_VS = R"(#version 300 es
 layout(location=0) in vec3 aP;
@@ -23,25 +32,54 @@ void main() {
 
 static const char* OBJ_FS = R"(#version 300 es
 precision highp float;
+precision highp sampler2DShadow;
 in vec3 vN;
 in vec3 vW;
 uniform vec3 uCol;
 uniform vec3 uSun;
 uniform vec3 uCam;
 uniform vec3 uSky;
+uniform mat4 uLVP;
+uniform sampler2DShadow uShadow;
+uniform int uSh;
+uniform int uPcf;
+uniform float uTexel;
+uniform float uStr;
+uniform float uBright;
+uniform int uSpec;
 out vec4 o;
+
+float shadowAt(vec3 wp, float ndl) {
+  if (uSh == 0) return 1.0;
+  vec4 s = uLVP * vec4(wp, 1.0);
+  vec3 p = s.xyz / s.w * 0.5 + 0.5;
+  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
+  float bias = 0.0006 + 0.0015 * (1.0 - ndl);
+  float sum = 0.0;
+  float cnt = 0.0;
+  for (int x = -uPcf; x <= uPcf; x++) {
+    for (int y = -uPcf; y <= uPcf; y++) {
+      sum += texture(uShadow, vec3(p.xy + vec2(float(x), float(y)) * uTexel, p.z - bias));
+      cnt += 1.0;
+    }
+  }
+  return sum / cnt;
+}
+
 void main() {
   vec3 n = normalize(vN);
   vec3 albedo = pow(uCol, vec3(2.2));
   float d = max(dot(n, uSun), 0.0);
+  float sh = (d > 0.0) ? shadowAt(vW + n * 0.04, d) : 1.0;
   vec3 amb = mix(vec3(0.05, 0.05, 0.04), vec3(0.14, 0.2, 0.34), n.y * 0.5 + 0.5);
   vec3 v = normalize(uCam - vW);
   vec3 h = normalize(uSun + v);
-  float sp = pow(max(dot(n, h), 0.0), 48.0) * 0.25;
-  vec3 c = albedo * (amb + d * vec3(1.0, 0.95, 0.82) * 1.3) + sp * d;
+  float sp = (uSpec == 1) ? pow(max(dot(n, h), 0.0), 48.0) * 0.25 : 0.0;
+  vec3 c = albedo * (amb + d * sh * vec3(1.0, 0.95, 0.82) * 1.3 * uStr) + sp * d * sh * uStr;
+  c *= uBright;
   c = pow(c, vec3(1.0 / 2.2));
   float f = clamp((length(uCam - vW) - 25.0) / 125.0, 0.0, 1.0);
-  o = vec4(mix(c, uSky, f), 1.0);
+  o = vec4(mix(c, uSky * uBright, f), 1.0);
 }
 )";
 
@@ -63,6 +101,7 @@ static const char* SKY_FS = R"(#version 300 es
 precision highp float;
 in vec3 vD;
 uniform vec3 uSun;
+uniform float uBright;
 out vec4 o;
 void main() {
   vec3 d = normalize(vD);
@@ -73,8 +112,37 @@ void main() {
   float s = max(dot(d, uSun), 0.0);
   c += vec3(1.0, 0.85, 0.6) * pow(s, 8.0) * 0.25;
   c += vec3(1.0, 0.95, 0.8) * smoothstep(0.9995, 0.9999, s) * 3.0;
-  o = vec4(c, 1.0);
+  o = vec4(min(c * uBright, vec3(1.0)), 1.0);
 }
+)";
+
+static const char* DEPTH_VS = R"(#version 300 es
+layout(location=0) in vec3 aP;
+uniform mat4 uLVP;
+uniform mat4 uM;
+void main() { gl_Position = uLVP * uM * vec4(aP, 1.0); }
+)";
+
+static const char* DEPTH_FS = R"(#version 300 es
+precision mediump float;
+void main() {}
+)";
+
+static const char* PRESENT_VS = R"(#version 300 es
+out vec2 vUV;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUV = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+static const char* PRESENT_FS = R"(#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uTex;
+out vec4 o;
+void main() { o = texture(uTex, vUV); }
 )";
 
 static GLuint compile(GLenum type, const char* src) {
@@ -87,7 +155,7 @@ static GLuint compile(GLenum type, const char* src) {
   return s;
 }
 
-static GLuint link(const char* vs, const char* fs) {
+unsigned linkProgram(const char* vs, const char* fs) {
   GLuint p = glCreateProgram();
   glAttachShader(p, compile(GL_VERTEX_SHADER, vs));
   glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
@@ -161,7 +229,7 @@ static Mesh makeSphere() {
   return makeMesh(v, idx);
 }
 
-// column-major 4x4 helpers
+// ---- small column-major matrix helpers ----
 static void mul(float* o, const float* a, const float* b) {
   for (int c = 0; c < 4; c++)
     for (int r = 0; r < 4; r++) {
@@ -178,6 +246,12 @@ static void persp(float* m, float fovy, float asp, float n, float f) {
   m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f);
 }
 
+static void ortho(float* m, float e, float n, float f) {
+  for (int i = 0; i < 16; i++) m[i] = 0;
+  m[0] = 1.f / e; m[5] = 1.f / e; m[10] = -2.f / (f - n);
+  m[14] = -(f + n) / (f - n); m[15] = 1;
+}
+
 static void viewM(float* m, const float* r, const float* u, const float* f, const float* e) {
   m[0] = r[0]; m[4] = r[1]; m[8] = r[2];   m[12] = -(r[0] * e[0] + r[1] * e[1] + r[2] * e[2]);
   m[1] = u[0]; m[5] = u[1]; m[9] = u[2];   m[13] = -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2]);
@@ -191,80 +265,205 @@ static void modelM(float* m, float tx, float ty, float tz, float sx, float sy, f
   m[12] = tx; m[13] = ty; m[14] = tz;
 }
 
+static void cross3(float* o, const float* a, const float* b) {
+  o[0] = a[1] * b[2] - a[2] * b[1];
+  o[1] = a[2] * b[0] - a[0] * b[2];
+  o[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static void norm3(float* a) {
+  float l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+  if (l > 0) { a[0] /= l; a[1] /= l; a[2] /= l; }
+}
+
+// ---- GPU targets ----
+void Renderer::ensureScene(int w, int h) {
+  if (sceneFbo && w == fbW && h == fbH) return;
+  if (sceneFbo) {
+    glDeleteFramebuffers(1, &sceneFbo);
+    glDeleteTextures(1, &sceneTex);
+    glDeleteRenderbuffers(1, &sceneDepth);
+  }
+  fbW = w; fbH = h;
+  glGenTextures(1, &sceneTex);
+  glBindTexture(GL_TEXTURE_2D, sceneTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glGenRenderbuffers(1, &sceneDepth);
+  glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+  glGenFramebuffers(1, &sceneFbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sceneDepth);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("scene fbo incomplete");
+}
+
+void Renderer::ensureShadow(int size) {
+  if (size == shadowSize) return;
+  if (shadowFbo) {
+    glDeleteFramebuffers(1, &shadowFbo);
+    glDeleteTextures(1, &shadowTex);
+    shadowFbo = shadowTex = 0;
+  }
+  shadowSize = size;
+  if (size == 0) return;
+  glGenTextures(1, &shadowTex);
+  glBindTexture(GL_TEXTURE_2D, shadowTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+  glGenFramebuffers(1, &shadowFbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
+  const GLenum none = GL_NONE;
+  glDrawBuffers(1, &none);
+  glReadBuffer(GL_NONE);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("shadow fbo incomplete");
+}
+
 bool Renderer::init() {
-  objProg = link(OBJ_VS, OBJ_FS);
-  skyProg = link(SKY_VS, SKY_FS);
-  if (!objProg || !skyProg) return false;
-  uVP = glGetUniformLocation(objProg, "uVP");
-  uM = glGetUniformLocation(objProg, "uM");
-  uCol = glGetUniformLocation(objProg, "uCol");
-  uSun = glGetUniformLocation(objProg, "uSun");
-  uCam = glGetUniformLocation(objProg, "uCam");
-  uSky = glGetUniformLocation(objProg, "uSky");
-  sR = glGetUniformLocation(skyProg, "uR");
-  sU = glGetUniformLocation(skyProg, "uU");
-  sF = glGetUniformLocation(skyProg, "uF");
-  sT = glGetUniformLocation(skyProg, "uT");
-  sSun = glGetUniformLocation(skyProg, "uSun");
+  // (re)create everything: old GL handles died with the old context
+  sceneFbo = sceneTex = sceneDepth = 0; fbW = fbH = 0;
+  shadowFbo = shadowTex = 0; shadowSize = 0;
+  objProg = linkProgram(OBJ_VS, OBJ_FS);
+  skyProg = linkProgram(SKY_VS, SKY_FS);
+  depthProg = linkProgram(DEPTH_VS, DEPTH_FS);
+  presentProg = linkProgram(PRESENT_VS, PRESENT_FS);
+  if (!objProg || !skyProg || !depthProg || !presentProg) return false;
   cube = makeCube();
   sphere = makeSphere();
   return true;
 }
 
-void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h) {
+void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st) {
   const float PI = 3.14159265f;
-  glViewport(0, 0, w, h);
-  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  const Quality q = qualityInfo(st.quality);
+  int rw = std::max(1, (int)(w * q.scale)), rh = std::max(1, (int)(h * q.scale));
+  ensureScene(rw, rh);
+  ensureShadow(q.shadowSize);
+  const bool useSh = q.shadowSize > 0 && shadowFbo != 0;
 
-  float el = sc.sunElev * PI / 180, az = sc.sunAz * PI / 180;
+  auto U = [](unsigned p, const char* n) { return glGetUniformLocation(p, n); };
+  auto meshFor = [&](const Obj& o) -> const Mesh& { return o.type == "sphere" ? sphere : cube; };
+
+  // sun direction
+  float elv = std::min(85.f, std::max(2.f, st.sunElev));
+  float el = elv * PI / 180, az = st.sunAz * PI / 180;
   float sd[3] = {cosf(el) * sinf(az), sinf(el), cosf(el) * cosf(az)};
+  float strength = st.sunStr * std::min(1.f, elv / 8.f);
 
+  // camera basis
   float cy = cosf(cam.yaw), sy = sinf(cam.yaw), cp = cosf(cam.pitch), sp = sinf(cam.pitch);
   float f[3] = {-sy * cp, sp, -cy * cp};
   float r[3] = {cy, 0, -sy};
-  float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
+  float u[3];
+  cross3(u, r, f);
   float e[3] = {cam.x, cam.y, cam.z};
-
   float fov = 60 * PI / 180, asp = (float)w / (float)h, tanH = tanf(fov * 0.5f);
 
-  // sky + sun
-  glDisable(GL_DEPTH_TEST);
-  glUseProgram(skyProg);
-  glUniform3fv(sR, 1, r);
-  glUniform3fv(sU, 1, u);
-  glUniform3fv(sF, 1, f);
-  glUniform2f(sT, tanH * asp, tanH);
-  glUniform3fv(sSun, 1, sd);
-  glBindVertexArray(0);
-  glDrawArrays(GL_TRIANGLES, 0, 3);
-
-  // objects
-  glEnable(GL_DEPTH_TEST);
-  float P[16], V[16], VP[16], M[16];
+  float P[16], V[16], VP[16], M[16], LVP[16];
   persp(P, fov, asp, 0.1f, 500.f);
   viewM(V, r, u, f, e);
   mul(VP, P, V);
 
-  glUseProgram(objProg);
-  glUniformMatrix4fv(uVP, 1, GL_FALSE, VP);
-  glUniform3fv(uSun, 1, sd);
-  glUniform3fv(uCam, 1, e);
-  glUniform3f(uSky, 0.62f, 0.75f, 0.90f);
+  // ---- 1) shadow pass (sun's point of view, follows the camera) ----
+  if (useSh) {
+    float lf[3] = {-sd[0], -sd[1], -sd[2]};
+    float up[3] = {0, 1, 0}, lr[3], lu[3];
+    cross3(lr, lf, up); norm3(lr);
+    cross3(lu, lr, lf);
+    float lp[3] = {cam.x + sd[0] * 60, sd[1] * 60, cam.z + sd[2] * 60};
+    float LV[16], LP[16];
+    viewM(LV, lr, lu, lf, lp);
+    ortho(LP, 24.f, 1.f, 120.f);
+    mul(LVP, LP, LV);
 
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
+    glViewport(0, 0, shadowSize, shadowSize);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.f, 4.f);
+    glUseProgram(depthProg);
+    glUniformMatrix4fv(U(depthProg, "uLVP"), 1, GL_FALSE, LVP);
+    GLint dM = U(depthProg, "uM");
+    for (const Obj& o : sc.objs) {
+      modelM(M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2]);
+      glUniformMatrix4fv(dM, 1, GL_FALSE, M);
+      const Mesh& m = meshFor(o);
+      glBindVertexArray(m.vao);
+      glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, 0);
+    }
+    glDisable(GL_POLYGON_OFFSET_FILL);
+  }
+
+  // ---- 2) main pass into the (scaled) scene texture ----
+  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  glViewport(0, 0, rw, rh);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  glDisable(GL_DEPTH_TEST);
+  glUseProgram(skyProg);
+  glUniform3fv(U(skyProg, "uR"), 1, r);
+  glUniform3fv(U(skyProg, "uU"), 1, u);
+  glUniform3fv(U(skyProg, "uF"), 1, f);
+  glUniform2f(U(skyProg, "uT"), tanH * asp, tanH);
+  glUniform3fv(U(skyProg, "uSun"), 1, sd);
+  glUniform1f(U(skyProg, "uBright"), st.bright);
+  glBindVertexArray(0);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+
+  glEnable(GL_DEPTH_TEST);
+  glUseProgram(objProg);
+  glUniformMatrix4fv(U(objProg, "uVP"), 1, GL_FALSE, VP);
+  glUniform3fv(U(objProg, "uSun"), 1, sd);
+  glUniform3fv(U(objProg, "uCam"), 1, e);
+  glUniform3f(U(objProg, "uSky"), 0.62f, 0.75f, 0.90f);
+  glUniform1f(U(objProg, "uStr"), strength);
+  glUniform1f(U(objProg, "uBright"), st.bright);
+  glUniform1i(U(objProg, "uSpec"), q.spec);
+  glUniform1i(U(objProg, "uSh"), useSh ? 1 : 0);
+  glUniform1i(U(objProg, "uPcf"), q.pcf);
+  glUniform1f(U(objProg, "uTexel"), useSh ? 1.0f / (float)shadowSize : 0.f);
+  if (useSh) glUniformMatrix4fv(U(objProg, "uLVP"), 1, GL_FALSE, LVP);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, useSh ? shadowTex : 0);
+  glUniform1i(U(objProg, "uShadow"), 0);
+
+  GLint oM = U(objProg, "uM"), oC = U(objProg, "uCol");
   // ground follows the camera
   modelM(M, cam.x, -0.1f, cam.z, 400, 0.2f, 400);
-  glUniformMatrix4fv(uM, 1, GL_FALSE, M);
-  glUniform3f(uCol, 0.42f, 0.56f, 0.37f);
+  glUniformMatrix4fv(oM, 1, GL_FALSE, M);
+  glUniform3f(oC, 0.42f, 0.56f, 0.37f);
   glBindVertexArray(cube.vao);
   glDrawElements(GL_TRIANGLES, cube.count, GL_UNSIGNED_SHORT, 0);
 
   for (const Obj& o : sc.objs) {
-    const Mesh& m = (o.type == "sphere") ? sphere : cube;
+    const Mesh& m = meshFor(o);
     modelM(M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2]);
-    glUniformMatrix4fv(uM, 1, GL_FALSE, M);
-    glUniform3fv(uCol, 1, o.col);
+    glUniformMatrix4fv(oM, 1, GL_FALSE, M);
+    glUniform3fv(oC, 1, o.col);
     glBindVertexArray(m.vao);
     glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, 0);
   }
+
+  // ---- 3) put the scene texture on the screen ----
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, w, h);
+  glDisable(GL_DEPTH_TEST);
+  glUseProgram(presentProg);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, sceneTex);
+  glUniform1i(U(presentProg, "uTex"), 0);
   glBindVertexArray(0);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
 }

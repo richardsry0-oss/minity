@@ -12,22 +12,66 @@ struct Obj {
 
 struct Scene {
   std::vector<Obj> objs;
-  float sunElev = 30, sunAz = 160;
+  float sunElev = 30, sunAz = 160;   // defaults from game.txt ("sun" command)
 };
 
 struct Camera { float x = 0, y = 1.6f, z = 6, yaw = 0, pitch = 0; };
 
-// scene.cpp: reads game.txt (make / move / scale / color / sun)
+// What the Settings panel changes (saved to the phone, survives restarts)
+struct Settings {
+  int quality = 2;                    // 0 Low, 1 Medium, 2 High, 3 Ultra
+  float sunElev = 30, sunAz = 160;
+  float sunStr = 1.0f;                // 0..3
+  float bright = 1.0f;                // 0.5..2
+};
+
+struct Quality { float scale; int shadowSize; int pcf; int spec; };
+Quality qualityInfo(int q);
+
+// scene.cpp
 bool loadScene(AAssetManager* am, const char* file, Scene& out);
+
+// ui.cpp
+bool loadSettings(const std::string& path, Settings& s);
+void saveSettings(const std::string& path, const Settings& s);
+
+// renderer.cpp
+unsigned linkProgram(const char* vs, const char* fs);
 
 struct Mesh { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; };
 
-// renderer.cpp: OpenGL ES 3 drawing
 struct Renderer {
   bool init();
-  void draw(const Scene& sc, const Camera& cam, int w, int h);
-  unsigned objProg = 0, skyProg = 0;
+  void draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st);
+  void ensureScene(int w, int h);
+  void ensureShadow(int size);
+  unsigned objProg = 0, skyProg = 0, depthProg = 0, presentProg = 0;
   Mesh cube, sphere;
-  int uVP = -1, uM = -1, uCol = -1, uSun = -1, uCam = -1, uSky = -1;
-  int sR = -1, sU = -1, sF = -1, sT = -1, sSun = -1;
+  unsigned sceneFbo = 0, sceneTex = 0, sceneDepth = 0;
+  int fbW = 0, fbH = 0;
+  unsigned shadowFbo = 0, shadowTex = 0;
+  int shadowSize = 0;
+};
+
+// ui.cpp: tiny touch UI drawn with OpenGL (settings button + panel)
+struct UI {
+  void init();
+  void frame(Settings& s, int w, int h, float fps);
+  bool down(int id, float x, float y);   // true = the UI took this touch
+  void move(int id, float x, float y);
+  bool up(int id);
+  void cancel();
+
+  Settings def;
+  std::string savePath;
+  bool open = false;
+
+  unsigned prog = 0, vao = 0, vbo = 0, tex = 0;
+  int uiId = -1;
+  float px = 0, py = 0, qx = 0, qy = 0;
+  bool pressed = false, held = false, dirty = false;
+  int activeSlider = -1;
+  float btnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0};
+  Settings* cur = nullptr;
+  std::vector<float> v;
 };

@@ -1,0 +1,237 @@
+#include "engine.h"
+#include "font.h"
+#include <GLES3/gl3.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+static const char* UI_VS = R"(#version 300 es
+layout(location=0) in vec2 aP;
+layout(location=1) in vec2 aUV;
+layout(location=2) in vec4 aC;
+uniform vec2 uScr;
+out vec2 vUV;
+out vec4 vC;
+void main() {
+  vec2 n = aP / uScr * 2.0 - 1.0;
+  gl_Position = vec4(n.x, -n.y, 0.0, 1.0);
+  vUV = aUV;
+  vC = aC;
+}
+)";
+
+static const char* UI_FS = R"(#version 300 es
+precision mediump float;
+in vec2 vUV;
+in vec4 vC;
+uniform sampler2D uTex;
+out vec4 o;
+void main() {
+  float a = texture(uTex, vUV).r;
+  o = vec4(vC.rgb, vC.a * a);
+}
+)";
+
+// ---- settings file ----
+bool loadSettings(const std::string& path, Settings& s) {
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) return false;
+  Settings t;
+  int n = fscanf(f, "%d %f %f %f %f", &t.quality, &t.sunElev, &t.sunAz, &t.sunStr, &t.bright);
+  fclose(f);
+  if (n != 5 || t.quality < 0 || t.quality > 3) return false;
+  s = t;
+  return true;
+}
+
+void saveSettings(const std::string& path, const Settings& s) {
+  FILE* f = fopen(path.c_str(), "w");
+  if (!f) return;
+  fprintf(f, "%d %.1f %.1f %.2f %.2f\n", s.quality, s.sunElev, s.sunAz, s.sunStr, s.bright);
+  fclose(f);
+}
+
+// ---- drawing helpers (atlas = 96 cells of 8x12, last cell is solid) ----
+static const float ATLAS_W = 768.f;
+
+static void quad(std::vector<float>& v, float x, float y, float w, float h,
+                 float u0, float v0, float u1, float v1, const float* c) {
+  float p[6][4] = {{x, y, u0, v0}, {x + w, y, u1, v0}, {x, y + h, u0, v1},
+                   {x + w, y, u1, v0}, {x + w, y + h, u1, v1}, {x, y + h, u0, v1}};
+  for (auto& q : p) {
+    for (int i = 0; i < 4; i++) v.push_back(q[i]);
+    for (int i = 0; i < 4; i++) v.push_back(c[i]);
+  }
+}
+
+static void rect(std::vector<float>& v, float x, float y, float w, float h, const float* c) {
+  float u = (95 * 8 + 4) / ATLAS_W;
+  quad(v, x, y, w, h, u, 0.5f, u, 0.5f, c);
+}
+
+static void text(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c) {
+  for (; *s; s++, x += 8 * fs) {
+    int g = *s - 32;
+    if (g < 0 || g > 94) g = 31;  // '?'
+    if (g == 0) continue;         // space
+    quad(v, x, y, 8.f * fs, 12.f * fs, (g * 8 + 0.02f) / ATLAS_W, 0, (g * 8 + 7.98f) / ATLAS_W, 1, c);
+  }
+}
+
+void UI::init() {
+  prog = linkProgram(UI_VS, UI_FS);
+  const int GW = 8, GH = 12, N = 96, TW = GW * N;
+  std::vector<unsigned char> pix(TW * GH, 0);
+  for (int g = 0; g < 95; g++)
+    for (int r = 0; r < GH; r++)
+      for (int b = 0; b < GW; b++)
+        if (FONT[g][r] & (0x80 >> b)) pix[r * TW + g * GW + b] = 255;
+  for (int r = 0; r < GH; r++)
+    for (int b = 0; b < GW; b++) pix[r * TW + 95 * GW + b] = 255;
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, TW, GH, 0, GL_RED, GL_UNSIGNED_BYTE, pix.data());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  glGenVertexArrays(1, &vao);
+  glBindVertexArray(vao);
+  glGenBuffers(1, &vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 32, (void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, (void*)8);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 32, (void*)16);
+  glBindVertexArray(0);
+
+  uiId = -1; pressed = held = dirty = false; activeSlider = -1;
+}
+
+bool UI::down(int id, float x, float y) {
+  bool hit = (x >= btnR[0] && x <= btnR[0] + btnR[2] && y >= btnR[1] && y <= btnR[1] + btnR[3]) ||
+             (open && x >= panR[0] && x <= panR[0] + panR[2] && y >= panR[1] && y <= panR[1] + panR[3]);
+  if (!hit || uiId >= 0) return false;
+  uiId = id; px = qx = x; py = qy = y;
+  pressed = true; held = true;
+  return true;
+}
+
+void UI::move(int id, float x, float y) {
+  if (id == uiId) { px = x; py = y; }
+}
+
+bool UI::up(int id) {
+  if (id != uiId) return false;
+  uiId = -1; held = false; activeSlider = -1;
+  if (dirty && cur) saveSettings(savePath, *cur);
+  dirty = false;
+  return true;
+}
+
+void UI::cancel() { up(uiId); }
+
+void UI::frame(Settings& s, int w, int h, float fps) {
+  cur = &s;
+  bool press = pressed;
+  pressed = false;
+  v.clear();
+
+  const int fs = std::max(2, (int)(std::min(w, h) / 540.f * 1.5f + 0.5f));
+  const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
+  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f}, BTN[4] = {0.22f, 0.22f, 0.26f, 0.95f};
+  const float ON[4] = {0.17f, 0.5f, 0.97f, 1}, TRACK[4] = {0.1f, 0.1f, 0.12f, 0.95f};
+  auto hit = [&](float x, float y, float bw, float bh) {
+    return qx >= x && qx <= x + bw && qy >= y && qy <= y + bh;
+  };
+
+  // settings button
+  float bx = pad, by = pad, bw = 8 * cw + 2 * pad, bh = ch + 2 * pad;
+  btnR[0] = bx; btnR[1] = by; btnR[2] = bw; btnR[3] = bh;
+  rect(v, bx, by, bw, bh, open ? ON : DARK);
+  text(v, bx + pad, by + pad, "SETTINGS", fs, WHITE);
+  if (press && hit(bx, by, bw, bh)) open = !open;
+
+  // fps counter (top right)
+  char fb[24];
+  snprintf(fb, sizeof fb, "%d FPS", (int)(fps + 0.5f));
+  float fw = strlen(fb) * cw + 2 * pad;
+  rect(v, w - fw - pad, pad, fw, bh, DARK);
+  text(v, w - fw, pad + pad, fb, fs, WHITE);
+
+  if (open) {
+    const float PW = 26 * cw, qH = ch + pad, trH = ch + pad;
+    const float blk = ch + gap + trH + 2 * gap;
+    const float PH = pad + ch + gap + qH + 2 * gap + 4 * blk + (ch + pad) + pad;
+    const float x = pad, y = by + bh + gap;
+    panR[0] = x; panR[1] = y; panR[2] = PW; panR[3] = PH;
+    rect(v, x, y, PW, PH, DARK);
+
+    const float x0 = x + pad, iw = PW - 2 * pad;
+    float cy = y + pad;
+    text(v, x0, cy, "GRAPHICS", fs, WHITE);
+    cy += ch + gap;
+
+    static const char* QN[4] = {"LOW", "MED", "HIGH", "ULTRA"};
+    float qx0 = x0;
+    for (int i = 0; i < 4; i++) {
+      float qw = (strlen(QN[i]) + 2) * cw;
+      rect(v, qx0, cy, qw, qH, s.quality == i ? ON : BTN);
+      text(v, qx0 + cw, cy + (qH - ch) / 2, QN[i], fs, WHITE);
+      if (press && hit(qx0, cy, qw, qH)) { s.quality = i; dirty = true; }
+      qx0 += qw + gap;
+    }
+    cy += qH + 2 * gap;
+
+    auto slider = [&](int id, const char* name, float& val, float lo, float hi, int dec) {
+      char buf[48];
+      if (dec == 0) snprintf(buf, sizeof buf, "%s %d", name, (int)(val + 0.5f));
+      else snprintf(buf, sizeof buf, "%s %.1f", name, val);
+      text(v, x0, cy, buf, fs, WHITE);
+      cy += ch + gap;
+      rect(v, x0, cy, iw, trH, TRACK);
+      if (press && hit(x0, cy, iw, trH)) activeSlider = id;
+      if (held && activeSlider == id) {
+        float t = std::min(1.f, std::max(0.f, (px - x0) / iw));
+        val = lo + t * (hi - lo);
+        dirty = true;
+      }
+      float t = (val - lo) / (hi - lo);
+      rect(v, x0, cy, iw * t, trH, ON);
+      rect(v, x0 + iw * t - cw / 4, cy - fs, cw / 2, trH + 2 * fs, WHITE);
+      cy += trH + 2 * gap;
+    };
+    slider(1, "SUN HEIGHT", s.sunElev, 2, 85, 0);
+    slider(2, "SUN DIRECTION", s.sunAz, 0, 360, 0);
+    slider(3, "SUN STRENGTH", s.sunStr, 0, 3, 1);
+    slider(4, "BRIGHTNESS", s.bright, 0.5f, 2, 1);
+
+    float rw = 7 * cw, rh = ch + pad;
+    rect(v, x0, cy, rw, rh, BTN);
+    text(v, x0 + cw, cy + (rh - ch) / 2, "RESET", fs, WHITE);
+    if (press && hit(x0, cy, rw, rh)) { s = def; dirty = true; }
+  }
+
+  // draw
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, w, h);
+  glDisable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(prog);
+  glUniform2f(glGetUniformLocation(prog, "uScr"), (float)w, (float)h);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
+  glBindVertexArray(vao);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
+  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(v.size() / 8));
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
+}
