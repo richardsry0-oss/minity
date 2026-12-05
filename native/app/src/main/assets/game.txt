@@ -1,0 +1,11 @@
+sun 25 150
+make box cube
+move box 1 0 0
+color box red
+make ball sphere
+move ball -2 0 1
+color ball blue
+make wall cube
+move wall 0 0 -4
+scale wall 6 2 0.5
+color wall gray

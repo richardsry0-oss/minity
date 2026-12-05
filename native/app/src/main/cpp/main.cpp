@@ -1,0 +1,148 @@
+#include <android_native_app_glue.h>
+#include <android/log.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <chrono>
+#include <cmath>
+#include "engine.h"
+
+#ifndef EGL_OPENGL_ES3_BIT
+#define EGL_OPENGL_ES3_BIT 0x40
+#endif
+
+struct Touch { int id = -1; float sx = 0, sy = 0, x = 0, y = 0; };
+
+struct State {
+  EGLDisplay dpy = EGL_NO_DISPLAY;
+  EGLSurface surf = EGL_NO_SURFACE;
+  EGLContext ctx = EGL_NO_CONTEXT;
+  bool active = false;
+  int w = 1, h = 1;
+  Camera cam;
+  Scene scene;
+  Renderer ren;
+  Touch mt, lt;  // move (left half) and look (right half)
+};
+static State S;
+
+static bool initEGL(ANativeWindow* win) {
+  S.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  eglInitialize(S.dpy, nullptr, nullptr);
+  EGLConfig cfg = nullptr;
+  EGLint n = 0;
+  const int tries[2] = {4, 0};
+  for (int samples : tries) {
+    const EGLint a[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_DEPTH_SIZE, 24,
+                        EGL_SAMPLE_BUFFERS, samples ? 1 : 0, EGL_SAMPLES, samples, EGL_NONE};
+    n = 0;
+    if (eglChooseConfig(S.dpy, a, &cfg, 1, &n) && n > 0) break;
+  }
+  if (n == 0) return false;
+  S.surf = eglCreateWindowSurface(S.dpy, cfg, win, nullptr);
+  const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  S.ctx = eglCreateContext(S.dpy, cfg, EGL_NO_CONTEXT, ca);
+  if (!eglMakeCurrent(S.dpy, S.surf, S.surf, S.ctx)) return false;
+  eglSwapInterval(S.dpy, 1);
+  return true;
+}
+
+static void termEGL() {
+  if (S.dpy == EGL_NO_DISPLAY) return;
+  eglMakeCurrent(S.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  if (S.ctx != EGL_NO_CONTEXT) eglDestroyContext(S.dpy, S.ctx);
+  if (S.surf != EGL_NO_SURFACE) eglDestroySurface(S.dpy, S.surf);
+  eglTerminate(S.dpy);
+  S.dpy = EGL_NO_DISPLAY; S.ctx = EGL_NO_CONTEXT; S.surf = EGL_NO_SURFACE;
+}
+
+static void onCmd(android_app* app, int32_t cmd) {
+  if (cmd == APP_CMD_INIT_WINDOW) {
+    if (app->window && initEGL(app->window)) {
+      eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
+      eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
+      if (S.ren.init()) {
+        loadScene(app->activity->assetManager, "game.txt", S.scene);
+        S.active = true;
+      }
+    }
+  } else if (cmd == APP_CMD_TERM_WINDOW) {
+    S.active = false;
+    termEGL();
+  }
+}
+
+static int32_t onInput(android_app*, AInputEvent* e) {
+  if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
+  int32_t a = AMotionEvent_getAction(e);
+  int act = a & AMOTION_EVENT_ACTION_MASK;
+  int idx = (a & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+
+  if (act == AMOTION_EVENT_ACTION_DOWN || act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+    int id = AMotionEvent_getPointerId(e, idx);
+    float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
+    Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y;
+    if (x < S.w / 2.f && S.mt.id < 0) S.mt = t;
+    else if (S.lt.id < 0) S.lt = t;
+  } else if (act == AMOTION_EVENT_ACTION_MOVE) {
+    size_t n = AMotionEvent_getPointerCount(e);
+    for (size_t i = 0; i < n; i++) {
+      int id = AMotionEvent_getPointerId(e, i);
+      float x = AMotionEvent_getX(e, i), y = AMotionEvent_getY(e, i);
+      if (id == S.mt.id) { S.mt.x = x; S.mt.y = y; }
+      else if (id == S.lt.id) {
+        S.cam.yaw -= (x - S.lt.x) * 0.005f;
+        S.cam.pitch -= (y - S.lt.y) * 0.005f;
+        if (S.cam.pitch > 1.4f) S.cam.pitch = 1.4f;
+        if (S.cam.pitch < -1.4f) S.cam.pitch = -1.4f;
+        S.lt.x = x; S.lt.y = y;
+      }
+    }
+  } else if (act == AMOTION_EVENT_ACTION_CANCEL) {
+    S.mt.id = -1; S.lt.id = -1;
+  } else if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_POINTER_UP) {
+    int id = AMotionEvent_getPointerId(e, idx);
+    if (id == S.mt.id) S.mt.id = -1;
+    if (id == S.lt.id) S.lt.id = -1;
+  }
+  return 1;
+}
+
+void android_main(android_app* app) {
+  app->onAppCmd = onCmd;
+  app->onInputEvent = onInput;
+  auto last = std::chrono::steady_clock::now();
+
+  while (true) {
+    int events;
+    android_poll_source* src = nullptr;
+    while (ALooper_pollOnce(S.active ? 0 : -1, nullptr, &events, (void**)&src) >= 0) {
+      if (src) src->process(app, src);
+      src = nullptr;
+    }
+    if (app->destroyRequested) { termEGL(); return; }
+    if (!S.active) continue;
+
+    auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - last).count();
+    last = now;
+    if (dt > 0.1f) dt = 0.1f;
+
+    eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
+    eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
+
+    float mx = 0, my = 0;
+    if (S.mt.id >= 0) {
+      mx = (S.mt.x - S.mt.sx) / 110.f;
+      my = (S.mt.y - S.mt.sy) / 110.f;
+      float len = sqrtf(mx * mx + my * my);
+      if (len > 1) { mx /= len; my /= len; }
+    }
+    const float speed = 4.f;
+    S.cam.x += (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
+    S.cam.z += (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
+
+    S.ren.draw(S.scene, S.cam, S.w, S.h);
+    eglSwapBuffers(S.dpy, S.surf);
+  }
+}
