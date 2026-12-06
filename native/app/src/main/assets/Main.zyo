@@ -1,0 +1,37 @@
+-- Main.zyo  -  a ZyoSlash+ game script
+GetTable = ControlTablescript
+Call Score = 0
+Call Hello = GetTable.Greeting
+
+-- make a block with code
+Call Crate = CreateObject[Part]
+Crate.Name = "Crate"
+Crate.X = 3
+Crate.Z = -2
+Crate.Color = "orange"
+Crate.Parent = World
+
+GameGetFunction:LoopOne
+    Print(Hello)
+End
+
+GameGetFunction:Loop
+    Call Block = World:GameFindChild("Crate")
+    If Block ~= nil Then
+        Block.Rotation = Block.Rotation + 60 * DeltaTime
+        Block.Y = 0.4 + Sin(Time * 120) * 0.3
+    End
+End
+
+GameGetFunction:Touched
+    If Hit.Name == "Crate" Then
+        Score = Score + 1
+        Hit.Color = "green"
+        Print(GetTable.GameName .. ": crates touched " .. Score)
+        CallFunction Celebrate
+    End
+End
+
+GameGetFunction:Celebrate
+    Player.JumpPower = Player.JumpPower + 0.5
+End

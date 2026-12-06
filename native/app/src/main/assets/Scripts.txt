@@ -1,0 +1,47 @@
+# Scripts.txt - behaviors written in the Minity language
+#   on update <block> spin <deg/sec>
+#   on update <block> bob <height> <speed>
+#   on update <block> patrol <dx> <dy> <dz> <seconds>
+#   on touch  <block> color <name|#hex> | hide | show | bounce <power> | respawn
+#   on touch  <block> teleport <x> <y> <z> | message <text>
+
+# spinning coin: touch it and it is gone
+make coin cube
+move coin 4 1 2
+scale coin 0.5 0.5 0.5
+color coin yellow
+on update coin spin 180
+on update coin bob 0.2 3
+on touch coin message COIN!
+on touch coin hide
+
+# jump pad
+make pad cube
+move pad -4 0 3
+scale pad 2 0.3 2
+color pad green
+on touch pad bounce 14
+
+# lava: touch it and you start over
+make lava cube
+move lava 6 0 -2
+scale lava 3 0.2 3
+color lava red
+on touch lava respawn
+on touch lava message OUCH!
+
+# lift that goes up and down, and a platform that slides sideways
+make lift cube
+move lift -7 0 -3
+scale lift 3 0.4 3
+color lift purple
+on update lift patrol 0 4 0 3
+
+make slider cube
+move slider 9 0.4 4
+scale slider 3 0.4 3
+color slider orange
+on update slider patrol 6 0 0 4
+
+# the red box changes color when you touch it
+on touch box color green

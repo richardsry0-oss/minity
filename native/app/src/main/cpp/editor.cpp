@@ -107,7 +107,7 @@ bool saveLevel(const std::string& path, const Scene& sc) {
   if (!f) return false;
   static const char* MODELS[3] = {"capsule", "block", "egg"};
   const PlayerCfg& p = sc.player;
-  fprintf(f, "# saved from the Minity editor\n");
+  fprintf(f, "# minity v2 - saved from the editor\n");
   fprintf(f, "player model %s\n", MODELS[p.model < 0 || p.model > 2 ? 0 : p.model]);
   fprintf(f, "player color #%02x%02x%02x\n", (int)(p.col[0] * 255 + 0.5f), (int)(p.col[1] * 255 + 0.5f),
           (int)(p.col[2] * 255 + 0.5f));
@@ -119,6 +119,11 @@ bool saveLevel(const std::string& path, const Scene& sc) {
     fprintf(f, "scale %s %.2f %.2f %.2f\n", o.name.c_str(), o.scl[0], o.scl[1], o.scl[2]);
     fprintf(f, "color %s #%02x%02x%02x\n", o.name.c_str(), (int)(o.col[0] * 255 + 0.5f),
             (int)(o.col[1] * 255 + 0.5f), (int)(o.col[2] * 255 + 0.5f));
+  }
+  for (const Rule& r : sc.rules) {
+    fprintf(f, "on %s %s %s", r.event.c_str(), r.target.c_str(), r.action.c_str());
+    for (const std::string& a : r.args) fprintf(f, " %s", a.c_str());
+    fprintf(f, "\n");
   }
   fclose(f);
   return true;

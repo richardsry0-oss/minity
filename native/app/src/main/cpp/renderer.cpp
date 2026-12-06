@@ -429,9 +429,10 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   struct Item { const Mesh* m; float M[16]; float col[3]; };
   std::vector<Item> items;
   for (const Obj& o : sc.objs) {
+    if (!o.active()) continue;
     Item it;
     it.m = &meshFor(o);
-    modelRY(it.M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2], 0);
+    modelRY(it.M, o.pos[0], o.pos[1] + o.scl[1] * 0.5f, o.pos[2], o.scl[0], o.scl[1], o.scl[2], o.rot * PI / 180.f);
     for (int i = 0; i < 3; i++) it.col[i] = o.col[i];
     items.push_back(it);
   }

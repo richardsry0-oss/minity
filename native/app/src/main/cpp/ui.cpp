@@ -355,7 +355,7 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     const float x = w - PWr - pad, y = panY, x0 = x + pad, iw = PWr - 2 * pad;
     float PH;
     if (pl) PH = pad + 2 * (ch + gap) + (rr + gap) + 2 * (rr + gap) + (ch + gap) + pad;
-    else if (o) PH = pad + (ch + gap) + 7 * (rr + gap) + pad;
+    else if (o) PH = pad + (ch + gap) + 8 * (rr + gap) + pad;
     else PH = pad + ch + pad;
     rpR[0] = x; rpR[1] = y; rpR[2] = PWr; rpR[3] = PH;
     rect(v, x, y, PWr, PH, DARK);
@@ -386,6 +386,14 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
       rect(v, x0, cy, tw2, rr, BTN);
       text(v, x0 + cw, cy + (rr - ch) / 2, tl, fs, WHITE);
       if (press && hit(x0, cy, tw2, rr)) o->type = (o->type == "sphere") ? "cube" : "sphere";
+      cy += rr + gap;
+      int pre = presetOf(sc, o->name);   // one-tap behaviors: SPIN, BOB, SLIDE, JUMP PAD, KILL, COIN
+      char sl[32];
+      snprintf(sl, sizeof sl, "SCRIPT: %s", presetName(pre));
+      float sw2 = (strlen(sl) + 2) * cw;
+      rect(v, x0, cy, sw2, rr, pre ? ON : BTN);
+      text(v, x0 + cw, cy + (rr - ch) / 2, sl, fs, WHITE);
+      if (press && hit(x0, cy, sw2, rr)) setPreset(sc, o->name, pre >= 7 ? 0 : (pre + 1) % 7);
       cy += rr + gap;
       rowSlider(x0, iw, cy, 10, "POS X", o->pos[0], -30, 30, 0);
       rowSlider(x0, iw, cy, 11, "POS Y", o->pos[1], 0, 20, 0);
@@ -489,9 +497,26 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   // short message (SAVED, ADDED ...)
   if (toastTime > 0) {
     toastTime -= 1.f / std::max(fps, 10.f);
-    float tw = toast.size() * cw + 4 * pad;
-    rect(v, (w - tw) / 2, h * 0.12f, tw, ch + 2 * pad, DARK);
-    text(v, (w - tw) / 2 + 2 * pad, h * 0.12f + pad, toast.c_str(), fs, WHITE);
+    int maxc = std::max(12, (int)((w - 6 * pad) / cw));   // wrap long messages
+    std::vector<std::string> lines;
+    std::string curLine;
+    for (char c : toast) {
+      if (c == '\n') { lines.push_back(curLine); curLine.clear(); continue; }
+      curLine += c;
+      if ((int)curLine.size() >= maxc) {
+        size_t sp = curLine.rfind(' ');
+        if (sp != std::string::npos && sp > 0) { std::string rest = curLine.substr(sp + 1); curLine = curLine.substr(0, sp); lines.push_back(curLine); curLine = rest; }
+        else { lines.push_back(curLine); curLine.clear(); }
+      }
+    }
+    if (!curLine.empty() || lines.empty()) lines.push_back(curLine);
+    if (lines.size() > 6) lines.resize(6);
+    size_t widest = 0;
+    for (const std::string& l : lines) widest = std::max(widest, l.size());
+    float tw = widest * cw + 4 * pad, th = lines.size() * (ch + gap) - gap + 2 * pad;
+    rect(v, (w - tw) / 2, h * 0.12f, tw, th, DARK);
+    for (size_t i = 0; i < lines.size(); i++)
+      text(v, (w - tw) / 2 + 2 * pad, h * 0.12f + pad + i * (ch + gap), lines[i].c_str(), fs, WHITE);
   }
 
   // draw

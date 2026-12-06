@@ -8,7 +8,16 @@ struct Obj {
   float pos[3] = {0, 0, 0};
   float scl[3] = {1, 1, 1};
   float col[3] = {0.8f, 0.8f, 0.8f};
+  float rot = 0;                 // spin around Y, degrees (scripts only)
+  bool visible = true;           // scripts can hide a block
+  bool touching = false;         // player is touching it right now
+  float base[3] = {0, 0, 0};     // where it started when PLAY began
+  bool parented = true;          // ZyoSlash+: false until  Thing.Parent = World
+  bool active() const { return visible && parented; }
 };
+
+// one line of script:  on <update|touch> <block> <action> <args...>
+struct Rule { std::string event, target, action; std::vector<std::string> args; };
 
 // set by PlayerScript.txt ("player ..." and "camera ..." commands)
 struct PlayerCfg {
@@ -23,6 +32,7 @@ struct PlayerCfg {
 struct Scene {
   std::vector<Obj> objs;
   PlayerCfg player;
+  std::vector<Rule> rules;
   float sunElev = 30, sunAz = 160;   // defaults from game.txt ("sun" command)
 };
 
@@ -57,7 +67,27 @@ struct Ray { float o[3]; float d[3]; };
 // physics.cpp: walk, jump, land on boxes, get blocked by walls
 void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, float dt, bool jump, float jumpSpeed);
 
+// script.cpp: behaviors ("on update ..." / "on touch ...")
+void scriptStart(Scene& sc);
+void scriptMove(Scene& sc, Camera& cam, float time, float dt);
+void scriptTouch(Scene& sc, Camera& cam, Player& pl, std::string* msg);
+const char* presetName(int i);
+int presetOf(const Scene& sc, const std::string& name);
+void setPreset(Scene& sc, const std::string& name, int p);
+void removeRules(Scene& sc, const std::string& name);
+void copyRules(Scene& sc, const std::string& from, const std::string& to);
+
+// zyo.cpp: ZyoSlash+ scripts (.zyo files)
+void zyoClear();
+void zyoAdd(const std::string& file, const std::string& text);
+void zyoFail(const std::string& file, const std::string& why);
+void zyoStart(Scene& sc, Camera& cam, Player& pl, std::string* msg);
+void zyoLoop(Scene& sc, Camera& cam, Player& pl, float time, float dt, std::string* msg);
+void zyoTouched(Scene& sc, Camera& cam, Player& pl, int objIdx, std::string* msg);
+std::string zyoTakeError();
+
 // scene.cpp
+void parseColor(const std::string& s, float* c);
 bool loadScene(AAssetManager* am, const char* file, Scene& out);
 bool loadLevel(AAssetManager* am, const std::string& path, Scene& out);  // saved editor level
 
@@ -106,7 +136,7 @@ struct UI {
   void move(int id, float x, float y);
   bool up(int id);
   void cancel();
-  void notify(const char* msg) { toast = msg; toastTime = 1.6f; }
+  void notify(const char* msg, float secs = 1.6f) { toast = msg; toastTime = secs; }
 
   Settings def;
   std::string savePath;

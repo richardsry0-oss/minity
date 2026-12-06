@@ -9,6 +9,7 @@ static const float GRAVITY = 20.f;
 
 static bool blocked(const Scene& sc, float x, float z, float feet) {
   for (const Obj& o : sc.objs) {
+    if (!o.active()) continue;
     float bottom = o.pos[1], top = o.pos[1] + o.scl[1];
     if (top <= feet + STEP) continue;   // low enough to step onto
     if (bottom >= feet + BODY) continue;  // above your head
@@ -31,6 +32,7 @@ void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, flo
   // what are we standing on? (ground = 0, or the top of a box under us)
   float floorY = 0;
   for (const Obj& o : sc.objs) {
+    if (!o.active()) continue;
     float top = o.pos[1] + o.scl[1];
     if (top > feet + STEP) continue;
     if (fabsf(cam.x - o.pos[0]) < o.scl[0] * 0.5f + RADIUS * 0.7f &&

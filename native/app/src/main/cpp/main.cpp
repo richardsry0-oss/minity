@@ -35,6 +35,8 @@ struct State {
   AAssetManager* am = nullptr;
   std::string levelPath;
   bool loaded = false, wasEdit = false;
+  std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
+  float time = 0;
   float face = 0, fps = 60;
   Touch mt, lt;  // move (left half) and look / drag (right half)
   // editor
@@ -169,12 +171,15 @@ static void handleCmd(int cmd) {
     focusSelection();
   } else if (cmd == CMD_COPY && hasSel()) {
     Obj o = objs[S.sel];
+    std::string from = o.name;
     o.name = uniqName(o.type);
     o.pos[0] += 1.f;
     objs.push_back(o);
+    copyRules(S.scene, from, o.name);
     S.sel = (int)objs.size() - 1;
     S.ui.notify("COPIED");
   } else if (cmd == CMD_DELETE && hasSel()) {
+    removeRules(S.scene, objs[S.sel].name);
     objs.erase(objs.begin() + S.sel);
     S.sel = -1;
     S.ui.notify("DELETED");
@@ -203,6 +208,11 @@ static void onCmd(android_app* app, int32_t cmd) {
           S.cam.x = S.scene.player.spawn[0];
           S.cam.y = S.scene.player.spawn[1] + 1.6f;
           S.cam.z = S.scene.player.spawn[2];
+          S.snap = S.scene.objs;
+          scriptStart(S.scene);
+          std::string m0;
+          zyoStart(S.scene, S.cam, S.player, &m0);   // ZyoSlash+ scripts begin
+          if (!m0.empty()) S.ui.notify(m0.c_str());
           S.loaded = true;
         }
         // defaults come from game.txt, saved settings (if any) win
@@ -307,6 +317,10 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    if (S.ui.toastTime <= 0) {   // ZyoSlash+ mistakes show up on screen with the line number
+      std::string ze = zyoTakeError();
+      if (!ze.empty()) S.ui.notify(ze.c_str(), 7.f);
+    }
     if (S.sel >= (int)S.scene.objs.size() || S.sel < -2) S.sel = -1;
     const bool edit = S.ui.edit;
 
@@ -325,7 +339,13 @@ void android_main(android_app* app) {
       const float speed = S.scene.player.speed;
       float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
       float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
+      S.time += dt;
+      std::string msg;
+      scriptMove(S.scene, S.cam, S.time, dt);   // spinners, bobbers, moving platforms
+      zyoLoop(S.scene, S.cam, S.player, S.time, dt, &msg);   // ZyoSlash+ GameGetFunction:Loop
       stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.hb[0].held, S.scene.player.jump);
+      scriptTouch(S.scene, S.cam, S.player, &msg);   // touch rules: jump pads, coins, lava ...
+      if (!msg.empty()) S.ui.notify(msg.c_str());
       if (dx * dx + dz * dz > 1e-8f) {  // turn the capsule toward where it walks
         float diff = atan2f(-dx, -dz) - S.face;
         while (diff > PI) diff -= 2 * PI;
@@ -355,13 +375,22 @@ void android_main(android_app* app) {
       playView.z = S.cam.z - fz * d;
     }
 
-    if (edit && !S.wasEdit) { S.fcam = playView; S.sel = -1; S.dragAxis = -1; }  // free cam starts where you were
+    if (edit && !S.wasEdit) {  // free cam starts where you were; blocks go back to how you built them
+      S.fcam = playView; S.sel = -1; S.dragAxis = -1;
+      S.scene.objs = S.snap;
+    }
     if (!edit && S.wasEdit) {   // PLAY: start fresh at the spawn point
       S.sel = -1; S.dragAxis = -1;
       S.cam.x = S.scene.player.spawn[0];
       S.cam.y = S.scene.player.spawn[1] + 1.6f;
       S.cam.z = S.scene.player.spawn[2];
       S.player = Player();
+      S.snap = S.scene.objs;      // scripts will move / hide blocks; we put them back when you edit again
+      scriptStart(S.scene);
+      S.time = 0;
+      std::string m1;
+      zyoStart(S.scene, S.cam, S.player, &m1);
+      if (!m1.empty()) S.ui.notify(m1.c_str());
     }
     S.wasEdit = edit;
 

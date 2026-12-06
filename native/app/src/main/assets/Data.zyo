@@ -1,0 +1,4 @@
+ControlTablescript
+-- Shared data. Every script can read and change it with:  GetTable = ControlTablescript
+Call Greeting = "Welcome to ZyoSlash+!"
+Call GameName = "RoCapsule"

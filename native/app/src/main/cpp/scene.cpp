@@ -14,7 +14,7 @@ static const Named NAMES[] = {
 
 static float num(const string& s) { return strtof(s.c_str(), nullptr); }
 
-static void parseColor(const string& s, float* c) {
+void parseColor(const string& s, float* c) {
   unsigned r, g, b;
   if (s.size() == 7 && s[0] == '#' && sscanf(s.c_str() + 1, "%2x%2x%2x", &r, &g, &b) == 3) {
     c[0] = r / 255.f; c[1] = g / 255.f; c[2] = b / 255.f;
@@ -25,6 +25,14 @@ static void parseColor(const string& s, float* c) {
 }
 
 static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth);
+
+static bool readAsset(AAssetManager* am, const string& file, string& out) {
+  AAsset* a = AAssetManager_open(am, file.c_str(), AASSET_MODE_BUFFER);
+  if (!a) return false;
+  out.assign((const char*)AAsset_getBuffer(a), AAsset_getLength(a));
+  AAsset_close(a);
+  return true;
+}
 
 // Runs script text line by line. "load other.txt" runs another script from assets.
 static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) {
@@ -38,7 +46,18 @@ static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) 
     if (p.empty() || p[0][0] == '#') continue;  // blank line or comment
 
     if (p[0] == "load" && p.size() >= 2) {
-      runScript(am, p[1], sc, depth + 1);
+      if (p[1].size() > 4 && p[1].compare(p[1].size() - 4, 4, ".zyo") == 0) {   // a ZyoSlash+ script
+        string t;
+        if (readAsset(am, p[1], t)) zyoAdd(p[1], t);
+        else zyoFail(p[1], "file not found in assets");
+      } else {
+        runScript(am, p[1], sc, depth + 1);
+      }
+    } else if (p[0] == "on" && p.size() >= 4) {
+      Rule r;
+      r.event = p[1]; r.target = p[2]; r.action = p[3];
+      r.args.assign(p.begin() + 4, p.end());
+      sc.rules.push_back(r);
     } else if (p[0] == "player" && p.size() >= 3) {
       PlayerCfg& pl = sc.player;
       if (p[1] == "color") parseColor(p[2], pl.col);
@@ -80,6 +99,8 @@ static bool runScript(AAssetManager* am, const string& file, Scene& sc, int dept
 
 bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
   sc.objs.clear();
+  sc.rules.clear();
+  zyoClear();
   sc.player = PlayerCfg();
   return runScript(am, file, sc, 0);
 }
@@ -94,6 +115,7 @@ bool loadLevel(AAssetManager* am, const std::string& path, Scene& sc) {
   while ((n = fread(buf, 1, sizeof buf, f)) > 0) txt.append(buf, n);
   fclose(f);
   sc.objs.clear();
+  if (txt.find("# minity v2") != string::npos) sc.rules.clear();  // new-style level carries its own scripts
   runText(am, txt, sc, 1);
   return true;
 }
