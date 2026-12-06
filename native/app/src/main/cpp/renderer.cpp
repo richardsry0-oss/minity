@@ -437,13 +437,24 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   }
   if (pose.visible) {
     Item body;
-    body.m = &capsule;
-    modelRY(body.M, pose.x, pose.y, pose.z, 1, 1, 1, pose.yaw);
+    float vz = 0.27f, vy = 1.4f;  // where the visor sits for each model
+    if (sc.player.model == 1) {         // block
+      body.m = &cube;
+      modelRY(body.M, pose.x, pose.y + 0.9f, pose.z, 0.7f, 1.8f, 0.5f, pose.yaw);
+      vz = 0.25f; vy = 1.45f;
+    } else if (sc.player.model == 2) {  // egg
+      body.m = &sphere;
+      modelRY(body.M, pose.x, pose.y + 0.9f, pose.z, 1.0f, 1.8f, 1.0f, pose.yaw);
+      vz = 0.38f; vy = 1.4f;
+    } else {                            // capsule
+      body.m = &capsule;
+      modelRY(body.M, pose.x, pose.y, pose.z, 1, 1, 1, pose.yaw);
+    }
     for (int i = 0; i < 3; i++) body.col[i] = sc.player.col[i];
     items.push_back(body);
     Item visor;  // dark strip so you can see which way it faces
     visor.m = &cube;
-    modelRY(visor.M, pose.x - 0.27f * sinf(pose.yaw), pose.y + 1.4f, pose.z - 0.27f * cosf(pose.yaw),
+    modelRY(visor.M, pose.x - vz * sinf(pose.yaw), pose.y + vy, pose.z - vz * cosf(pose.yaw),
             0.34f, 0.14f, 0.12f, pose.yaw);
     visor.col[0] = 0.08f; visor.col[1] = 0.08f; visor.col[2] = 0.1f;
     items.push_back(visor);

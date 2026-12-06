@@ -3,11 +3,11 @@
 #include <cmath>
 #include <cstdio>
 
-static const float PAL[10][3] = {
-  {.9f, .1f, .1f}, {1, .5f, .1f}, {1, .9f, .1f}, {.1f, .7f, .2f}, {.1f, .2f, .9f},
-  {.6f, .2f, .8f}, {1, .5f, .7f}, {1, 1, 1}, {.5f, .5f, .5f}, {.45f, .28f, .15f}};
+static const float PAL[12][3] = {
+  {.9f, .1f, .1f}, {1, .5f, .1f}, {1, .9f, .1f}, {.1f, .7f, .2f}, {.1f, .7f, .7f}, {.1f, .2f, .9f},
+  {.6f, .2f, .8f}, {1, .5f, .7f}, {1, 1, 1}, {.5f, .5f, .5f}, {.15f, .15f, .17f}, {.45f, .28f, .15f}};
 
-const float* paletteColor(int i) { return PAL[((i % 10) + 10) % 10]; }
+const float* paletteColor(int i) { return PAL[((i % 12) + 12) % 12]; }
 
 static float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -105,7 +105,14 @@ float axisParam(const float center[3], int axis, const Ray& r, bool* ok) {
 bool saveLevel(const std::string& path, const Scene& sc) {
   FILE* f = fopen(path.c_str(), "w");
   if (!f) return false;
+  static const char* MODELS[3] = {"capsule", "block", "egg"};
+  const PlayerCfg& p = sc.player;
   fprintf(f, "# saved from the Minity editor\n");
+  fprintf(f, "player model %s\n", MODELS[p.model < 0 || p.model > 2 ? 0 : p.model]);
+  fprintf(f, "player color #%02x%02x%02x\n", (int)(p.col[0] * 255 + 0.5f), (int)(p.col[1] * 255 + 0.5f),
+          (int)(p.col[2] * 255 + 0.5f));
+  fprintf(f, "player speed %.1f\nplayer jump %.1f\n", p.speed, p.jump);
+  fprintf(f, "player spawn %.2f %.2f %.2f\n", p.spawn[0], p.spawn[1], p.spawn[2]);
   for (const Obj& o : sc.objs) {
     fprintf(f, "make %s %s\n", o.name.c_str(), o.type.c_str());
     fprintf(f, "move %s %.2f %.2f %.2f\n", o.name.c_str(), o.pos[0], o.pos[1], o.pos[2]);

@@ -17,6 +17,7 @@ struct PlayerCfg {
   float spawn[3] = {0, 0, 6};
   bool third = true;
   float camDist = 5;
+  int model = 0;              // 0 capsule, 1 block, 2 egg
 };
 
 struct Scene {
@@ -93,13 +94,13 @@ struct Renderer {
 };
 
 // ui.cpp: tiny touch UI drawn with OpenGL
-enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT };
+enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER };
 
 struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // round hold-button (x, y, radius)
 
 struct UI {
   void init();
-  void frame(Settings& s, int w, int h, float fps, const StickView& st);
+  void frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const StickView& st);
   static int fsFor(int w, int h);
   bool down(int id, float x, float y);   // true = the UI took this touch
   void move(int id, float x, float y);
@@ -113,7 +114,7 @@ struct UI {
   bool edit = false;            // editor mode
   int tool = 0;                 // 0 move, 1 scale
   int cmd = CMD_NONE;           // set when an editor button is tapped
-  std::string selName;          // name of the selected block (set by main)
+  bool showExp = false, showProp = false, showColor = false;   // editor panels
   Hold hb[2];                   // JUMP, or UP / DOWN while editing
 
   unsigned prog = 0, vao = 0, vbo = 0, tex = 0;
@@ -121,7 +122,12 @@ struct UI {
   float px = 0, py = 0, qx = 0, qy = 0;
   bool pressed = false, held = false, dirty = false;
   int activeSlider = -1;
+  // explorer list scrolling / tapping
+  bool listPressing = false, listMoved = false;
+  float listStartY = 0, scrollStart = 0, expScroll = 0;
+  int listRow = -1, pickRow = -1;
   float btnR[4] = {0, 0, 0, 0}, editBtnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0}, edR[4] = {0, 0, 0, 0};
+  float lpR[4] = {0, 0, 0, 0}, rpR[4] = {0, 0, 0, 0};
   Settings* cur = nullptr;
   std::string toast;
   float toastTime = 0;

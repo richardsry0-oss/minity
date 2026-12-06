@@ -120,6 +120,7 @@ void UI::init() {
   glBindVertexArray(0);
 
   uiId = -1; pressed = held = dirty = false; activeSlider = -1;
+  listPressing = listMoved = false; pickRow = -1;
   for (Hold& b : hb) { b.id = -1; b.held = false; }
 }
 
@@ -135,8 +136,8 @@ bool UI::down(int id, float x, float y) {
       return true;
     }
   }
-  auto in = [&](const float* r) { return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
-  bool hit = in(btnR) || in(editBtnR) || (open && in(panR)) || (edit && in(edR));
+  auto in = [&](const float* r) { return r[2] > 0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
+  bool hit = in(btnR) || in(editBtnR) || (open && in(panR)) || (edit && (in(edR) || in(lpR) || in(rpR)));
   if (!hit || uiId >= 0) return false;
   uiId = id; px = qx = x; py = qy = y;
   pressed = true; held = true;
@@ -152,6 +153,10 @@ bool UI::up(int id) {
     if (id == b.id) { b.id = -1; b.held = false; return true; }
   if (id != uiId) return false;
   uiId = -1; held = false; activeSlider = -1;
+  if (listPressing) {                       // a tap (not a scroll) on the explorer picks that row
+    if (!listMoved) pickRow = listRow;
+    listPressing = false;
+  }
   if (dirty && cur) saveSettings(savePath, *cur);
   dirty = false;
   return true;
@@ -159,22 +164,36 @@ bool UI::up(int id) {
 
 void UI::cancel() {
   for (Hold& b : hb) { b.id = -1; b.held = false; }
+  listMoved = true;
   up(uiId);
 }
 
-void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
+static float clamp01(float t) { return std::min(1.f, std::max(0.f, t)); }
+
+void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const StickView& st) {
   cur = &s;
   bool press = pressed;
   pressed = false;
   v.clear();
 
+  const int n = (int)sc.objs.size();
+  if (pickRow >= 0) {                       // explorer row was tapped last frame
+    sel = (pickRow == 0) ? -2 : (pickRow - 1 < n ? pickRow - 1 : -1);
+    pickRow = -1;
+  }
+  if (sel >= n) sel = -1;
+  Obj* o = (sel >= 0 && sel < n) ? &sc.objs[sel] : nullptr;
+  const bool pl = (sel == -2);
+
   const int fs = fsFor(w, h);
-  const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
+  const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs, rr = ch + pad;
   const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f}, BTN[4] = {0.22f, 0.22f, 0.26f, 0.95f};
   const float ON[4] = {0.17f, 0.5f, 0.97f, 1}, TRACK[4] = {0.1f, 0.1f, 0.12f, 0.95f};
   auto hit = [&](float x, float y, float bw, float bh) {
     return qx >= x && qx <= x + bw && qy >= y && qy <= y + bh;
   };
+  const float PWl = 22 * cw, PWr = 26 * cw;
+  const bool narrow = w < PWl + PWr + 3 * pad;   // phone held upright: panels can't sit side by side
 
   // on-screen joystick (appears where your left thumb lands)
   const float JR = 44.f * fs;
@@ -192,13 +211,13 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   circle(v, scx, scy, JR, HB);
   circle(v, kx, ky, JR * 0.42f, HK);
 
-  // hold buttons: JUMP while playing, UP / DOWN while editing
+  // hold buttons: JUMP while playing, UP / DOWN (bottom middle) while editing
   if (!edit) {
     hb[0].c[0] = w - JR * 1.9f; hb[0].c[1] = h - JR * 1.9f; hb[0].c[2] = JR * 0.8f;
     hb[1].c[2] = 0;
   } else {
-    hb[0].c[0] = w - JR * 1.9f; hb[0].c[1] = h - JR * 3.5f; hb[0].c[2] = JR * 0.7f;
-    hb[1].c[0] = w - JR * 1.9f; hb[1].c[1] = h - JR * 1.7f; hb[1].c[2] = JR * 0.7f;
+    hb[0].c[0] = w / 2.f - JR * 0.95f; hb[0].c[1] = h - JR * 1.1f; hb[0].c[2] = JR * 0.7f;
+    hb[1].c[0] = w / 2.f + JR * 0.95f; hb[1].c[1] = h - JR * 1.1f; hb[1].c[2] = JR * 0.7f;
   }
   for (int i = 0; i < 2; i++) {
     if (hb[i].c[2] <= 0) continue;
@@ -211,9 +230,12 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   // top buttons: SETTINGS and EDIT / PLAY
   float bx = pad, by = pad, bw = 8 * cw + 2 * pad, bh = ch + 2 * pad;
   btnR[0] = bx; btnR[1] = by; btnR[2] = bw; btnR[3] = bh;
+  if (press && hit(bx, by, bw, bh)) {
+    open = !open;
+    if (open) { showExp = false; if (narrow) showProp = showColor = false; }
+  }
   rect(v, bx, by, bw, bh, open ? ON : DARK);
   text(v, bx + pad, by + pad, "SETTINGS", fs, WHITE);
-  if (press && hit(bx, by, bw, bh)) open = !open;
 
   float ex = bx + bw + gap, ew = 4 * cw + 2 * pad;
   editBtnR[0] = ex; editBtnR[1] = by; editBtnR[2] = ew; editBtnR[3] = bh;
@@ -223,36 +245,184 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
 
   float topEnd = by + bh;
   edR[0] = edR[1] = edR[2] = edR[3] = 0;
+  lpR[0] = lpR[1] = lpR[2] = lpR[3] = 0;
+  rpR[0] = rpR[1] = rpR[2] = rpR[3] = 0;
+
   if (edit) {
     char sb[48];
-    if (selName.empty()) snprintf(sb, sizeof sb, "TAP A BLOCK");
-    else snprintf(sb, sizeof sb, "SEL: %s", selName.c_str());
+    if (pl) snprintf(sb, sizeof sb, "SEL: TEST PLAYER");
+    else if (o) snprintf(sb, sizeof sb, "SEL: %.20s", o->name.c_str());
+    else snprintf(sb, sizeof sb, "TAP A BLOCK");
     float lw = strlen(sb) * cw + 2 * pad;
     rect(v, ex + ew + gap, by, lw, bh, DARK);
     text(v, ex + ew + gap + pad, by + pad, sb, fs, WHITE);
 
-    // editor toolbar (wraps to a second row on narrow screens)
+    // editor toolbar (wraps onto more rows on narrow screens)
     struct Tb { const char* l; int c; };
     static const Tb TB[] = {{"MOVE", -1}, {"SCALE", -2}, {"+CUBE", CMD_ADD_CUBE}, {"+SPHERE", CMD_ADD_SPHERE},
-                            {"COLOR", CMD_COLOR}, {"COPY", CMD_COPY}, {"DELETE", CMD_DELETE},
-                            {"SAVE", CMD_SAVE}, {"REVERT", CMD_REVERT}};
-    const float rowH = ch + pad, maxX = w - pad;
+                            {"COPY", CMD_COPY}, {"DELETE", CMD_DELETE}, {"FOCUS", CMD_FOCUS}, {"PLAYER", CMD_PLAYER},
+                            {"EXPLORER", -3}, {"PROPS", -4}, {"COLOR", -5}, {"SAVE", CMD_SAVE}, {"REVERT", CMD_REVERT}};
     float tx = pad, ty = by + bh + gap, x1 = tx, y1 = ty;
     for (const Tb& t : TB) {
       float bwid = (strlen(t.l) + 2) * cw;
-      if (x1 + bwid > maxX) { x1 = tx; y1 += rowH + gap; }
-      bool on = (t.c == -1 && tool == 0) || (t.c == -2 && tool == 1);
-      rect(v, x1, y1, bwid, rowH, on ? ON : BTN);
-      text(v, x1 + cw, y1 + (rowH - ch) / 2, t.l, fs, WHITE);
-      if (press && hit(x1, y1, bwid, rowH)) {
+      if (x1 + bwid > w - pad) { x1 = tx; y1 += rr + gap; }
+      bool on = (t.c == -1 && tool == 0) || (t.c == -2 && tool == 1) ||
+                (t.c == -3 && showExp) || (t.c == -4 && showProp) || (t.c == -5 && showColor);
+      rect(v, x1, y1, bwid, rr, on ? ON : BTN);
+      text(v, x1 + cw, y1 + (rr - ch) / 2, t.l, fs, WHITE);
+      if (press && hit(x1, y1, bwid, rr)) {
         if (t.c == -1) tool = 0;
         else if (t.c == -2) tool = 1;
-        else cmd = t.c;
+        else if (t.c == -3) { showExp = !showExp; if (showExp) { open = false; if (narrow) showProp = showColor = false; } }
+        else if (t.c == -4) { showProp = !showProp; if (showProp) { showColor = false; if (narrow) { showExp = false; open = false; } } }
+        else if (t.c == -5) { showColor = !showColor; if (showColor) { showProp = false; if (narrow) { showExp = false; open = false; } } }
+        else {
+          cmd = t.c;
+          if (t.c == CMD_PLAYER) { showProp = true; showColor = false; if (narrow) { showExp = false; open = false; } }
+        }
       }
       x1 += bwid + gap;
     }
-    edR[0] = tx; edR[1] = ty; edR[2] = w - 2 * pad; edR[3] = y1 + rowH - ty;
-    topEnd = y1 + rowH;
+    edR[0] = tx; edR[1] = ty; edR[2] = w - 2 * pad; edR[3] = y1 + rr - ty;
+    topEnd = y1 + rr;
+  }
+  const float panY = topEnd + gap;
+
+  // compact slider row: label on the left, value inside the track
+  auto rowSlider = [&](float x0, float iw, float& cy, int id, const char* label, float& val,
+                       float lo, float hi, int mode) {
+    text(v, x0, cy + (rr - ch) / 2, label, fs, WHITE);
+    float tx = x0 + 6 * cw, tw = iw - 6 * cw;
+    rect(v, tx, cy, tw, rr, TRACK);
+    if (press && hit(tx, cy, tw, rr)) activeSlider = id;
+    if (held && activeSlider == id) {
+      val = lo + clamp01((px - tx) / tw) * (hi - lo);
+      if (mode == 0) val = roundf(val * 10.f) / 10.f;
+    }
+    float t = clamp01((val - lo) / (hi - lo));
+    rect(v, tx, cy, tw * t, rr, ON);
+    rect(v, tx + tw * t - cw / 6, cy - fs, cw / 3, rr + 2 * fs, WHITE);
+    char b[16];
+    if (mode == 1) snprintf(b, sizeof b, "%d", (int)(val * 255 + 0.5f));
+    else snprintf(b, sizeof b, "%.1f", val);
+    text(v, tx + (tw - strlen(b) * cw) / 2, cy + (rr - ch) / 2, b, fs, WHITE);
+    cy += rr + gap;
+  };
+
+  // ---- EXPLORER (left): every block in the level, tap to select, drag to scroll ----
+  if (edit && showExp) {
+    const float x = pad, y = panY, x0 = x + pad, iw = PWl - 2 * pad;
+    const int rows = n + 1;
+    const float content = rows * rr;
+    const float avail = std::max(3 * rr, std::min(h * 0.55f, h - y - 2 * pad));
+    const float listH = std::min(content, avail);
+    const float PH = pad + ch + gap + listH + pad;
+    lpR[0] = x; lpR[1] = y; lpR[2] = PWl; lpR[3] = PH;
+    rect(v, x, y, PWl, PH, DARK);
+    char title[32];
+    snprintf(title, sizeof title, "EXPLORER %d", n);
+    text(v, x0, y + pad, title, fs, WHITE);
+
+    const float listY = y + pad + ch + gap, maxScroll = std::max(0.f, content - listH);
+    if (press && hit(x0, listY, iw, listH)) {
+      listPressing = true; listMoved = false;
+      listStartY = qy; scrollStart = expScroll;
+      listRow = (int)floorf((qy - listY + expScroll) / rr);
+    }
+    if (held && listPressing) {
+      if (fabsf(py - listStartY) > 12.f) listMoved = true;
+      if (listMoved) expScroll = scrollStart + (listStartY - py);
+    }
+    expScroll = std::min(maxScroll, std::max(0.f, expScroll));
+
+    int selRow = pl ? 0 : (o ? sel + 1 : -1);
+    for (int i = 0; i < rows; i++) {
+      float ry = listY + i * rr - expScroll;
+      if (ry < listY - 0.5f || ry + rr > listY + listH + 0.5f) continue;   // only whole rows
+      rect(v, x0, ry, iw, rr - 2, i == selRow ? ON : BTN);
+      const float* c = (i == 0) ? sc.player.col : sc.objs[i - 1].col;
+      const float sw[4] = {c[0], c[1], c[2], 1};
+      rect(v, x0 + pad, ry + (rr - ch) / 2, ch, ch, sw);
+      char nm[32];
+      int maxc = (int)((iw - ch - 3 * pad) / cw);
+      snprintf(nm, sizeof nm, "%.*s", std::min(maxc, 30), i == 0 ? "TEST PLAYER" : sc.objs[i - 1].name.c_str());
+      text(v, x0 + pad + ch + pad, ry + (rr - ch) / 2, nm, fs, WHITE);
+    }
+  }
+
+  // ---- PROPERTIES (right): type, position, size  /  player model, speed, jump ----
+  if (edit && showProp) {
+    const float x = w - PWr - pad, y = panY, x0 = x + pad, iw = PWr - 2 * pad;
+    float PH;
+    if (pl) PH = pad + 2 * (ch + gap) + (rr + gap) + 2 * (rr + gap) + (ch + gap) + pad;
+    else if (o) PH = pad + (ch + gap) + 7 * (rr + gap) + pad;
+    else PH = pad + ch + pad;
+    rpR[0] = x; rpR[1] = y; rpR[2] = PWr; rpR[3] = PH;
+    rect(v, x, y, PWr, PH, DARK);
+    float cy = y + pad;
+    if (pl) {
+      text(v, x0, cy, "TEST PLAYER", fs, WHITE); cy += ch + gap;
+      text(v, x0, cy, "MODEL", fs, WHITE); cy += ch + gap;
+      static const char* MN[3] = {"CAPSULE", "BLOCK", "EGG"};
+      float mx0 = x0;
+      for (int i = 0; i < 3; i++) {
+        float mw = (strlen(MN[i]) + 2) * cw;
+        rect(v, mx0, cy, mw, rr, sc.player.model == i ? ON : BTN);
+        text(v, mx0 + cw, cy + (rr - ch) / 2, MN[i], fs, WHITE);
+        if (press && hit(mx0, cy, mw, rr)) sc.player.model = i;
+        mx0 += mw + gap;
+      }
+      cy += rr + gap;
+      rowSlider(x0, iw, cy, 16, "SPEED", sc.player.speed, 1, 12, 0);
+      rowSlider(x0, iw, cy, 17, "JUMP", sc.player.jump, 3, 14, 0);
+      text(v, x0, cy, "DRAG ARROWS: SPAWN", fs, WHITE);
+    } else if (o) {
+      char nm[32];
+      snprintf(nm, sizeof nm, "%.24s", o->name.c_str());
+      text(v, x0, cy, nm, fs, WHITE); cy += ch + gap;
+      char tl[24];
+      snprintf(tl, sizeof tl, "TYPE: %s", o->type == "sphere" ? "SPHERE" : "CUBE");
+      float tw2 = (strlen(tl) + 2) * cw;
+      rect(v, x0, cy, tw2, rr, BTN);
+      text(v, x0 + cw, cy + (rr - ch) / 2, tl, fs, WHITE);
+      if (press && hit(x0, cy, tw2, rr)) o->type = (o->type == "sphere") ? "cube" : "sphere";
+      cy += rr + gap;
+      rowSlider(x0, iw, cy, 10, "POS X", o->pos[0], -30, 30, 0);
+      rowSlider(x0, iw, cy, 11, "POS Y", o->pos[1], 0, 20, 0);
+      rowSlider(x0, iw, cy, 12, "POS Z", o->pos[2], -30, 30, 0);
+      rowSlider(x0, iw, cy, 13, "SCL X", o->scl[0], 0.1f, 12, 0);
+      rowSlider(x0, iw, cy, 14, "SCL Y", o->scl[1], 0.1f, 12, 0);
+      rowSlider(x0, iw, cy, 15, "SCL Z", o->scl[2], 0.1f, 12, 0);
+    } else {
+      text(v, x0, cy, "SELECT A BLOCK", fs, WHITE);
+    }
+  }
+
+  // ---- COLOR (right): swatches + RGB for the selected block or the test player ----
+  if (edit && showColor) {
+    const float x = w - PWr - pad, y = panY, x0 = x + pad, iw = PWr - 2 * pad;
+    float* col = pl ? sc.player.col : (o ? o->col : nullptr);
+    const float sw = (iw - 5 * gap) / 6;
+    const float PH = col ? pad + (ch + gap) + 2 * (sw + gap) + 3 * (rr + gap) + pad : pad + ch + pad;
+    rpR[0] = x; rpR[1] = y; rpR[2] = PWr; rpR[3] = PH;
+    rect(v, x, y, PWr, PH, DARK);
+    float cy = y + pad;
+    if (!col) {
+      text(v, x0, cy, "SELECT A BLOCK", fs, WHITE);
+    } else {
+      text(v, x0, cy, pl ? "COLOR: TEST PLAYER" : "COLOR", fs, WHITE); cy += ch + gap;
+      for (int i = 0; i < 12; i++) {
+        float sx = x0 + (i % 6) * (sw + gap), sy = cy + (i / 6) * (sw + gap);
+        const float* pc = paletteColor(i);
+        const float C[4] = {pc[0], pc[1], pc[2], 1};
+        rect(v, sx, sy, sw, sw, C);
+        if (press && hit(sx, sy, sw, sw)) { col[0] = pc[0]; col[1] = pc[1]; col[2] = pc[2]; }
+      }
+      cy += 2 * (sw + gap);
+      rowSlider(x0, iw, cy, 20, "RED", col[0], 0, 1, 1);
+      rowSlider(x0, iw, cy, 21, "GREEN", col[1], 0, 1, 1);
+      rowSlider(x0, iw, cy, 22, "BLUE", col[2], 0, 1, 1);
+    }
   }
 
   // fps counter (top right)
@@ -262,11 +432,13 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   rect(v, w - fw - pad, pad, fw, bh, DARK);
   text(v, w - fw, pad + pad, fb, fs, WHITE);
 
+  // ---- SETTINGS (left) ----
+  panR[0] = panR[1] = panR[2] = panR[3] = 0;
   if (open) {
     const float PW = 26 * cw, qH = ch + pad, trH = ch + pad;
     const float blk = ch + gap + trH + 2 * gap;
     const float PH = pad + ch + gap + qH + 2 * gap + 4 * blk + (ch + pad) + pad;
-    const float x = pad, y = topEnd + gap;
+    const float x = pad, y = panY;
     panR[0] = x; panR[1] = y; panR[2] = PW; panR[3] = PH;
     rect(v, x, y, PW, PH, DARK);
 
@@ -295,8 +467,7 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
       rect(v, x0, cy, iw, trH, TRACK);
       if (press && hit(x0, cy, iw, trH)) activeSlider = id;
       if (held && activeSlider == id) {
-        float t = std::min(1.f, std::max(0.f, (px - x0) / iw));
-        val = lo + t * (hi - lo);
+        val = lo + clamp01((px - x0) / iw) * (hi - lo);
         dirty = true;
       }
       float t = (val - lo) / (hi - lo);

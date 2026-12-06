@@ -44,6 +44,7 @@ static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) 
       if (p[1] == "color") parseColor(p[2], pl.col);
       else if (p[1] == "speed") pl.speed = num(p[2]);
       else if (p[1] == "jump") pl.jump = num(p[2]);
+      else if (p[1] == "model") pl.model = p[2] == "block" ? 1 : (p[2] == "egg" ? 2 : 0);
       else if (p[1] == "spawn" && p.size() >= 5) for (int i = 0; i < 3; i++) pl.spawn[i] = num(p[i + 2]);
     } else if (p[0] == "camera" && p.size() >= 2) {
       if (p[1] == "first") sc.player.third = false;

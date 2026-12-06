@@ -69,10 +69,19 @@ static void termEGL() {
 }
 
 // ---------------- editor helpers ----------------
-static bool hasSel() { return S.sel >= 0 && S.sel < (int)S.scene.objs.size(); }
+static bool hasSel() { return S.sel >= 0 && S.sel < (int)S.scene.objs.size(); }   // a block
+static bool playerSel() { return S.sel == -2; }                                      // the test player
+static bool anySel() { return hasSel() || playerSel(); }
 
-static void selCenter(const Obj& o, float* c) {
-  c[0] = o.pos[0]; c[1] = o.pos[1] + o.scl[1] * 0.5f; c[2] = o.pos[2];
+// middle of whatever is selected (the player is selected at its spawn point)
+static void selCenter(float* c) {
+  if (playerSel()) {
+    const float* sp = S.scene.player.spawn;
+    c[0] = sp[0]; c[1] = sp[1] + 0.9f; c[2] = sp[2];
+  } else if (hasSel()) {
+    const Obj& o = S.scene.objs[S.sel];
+    c[0] = o.pos[0]; c[1] = o.pos[1] + o.scl[1] * 0.5f; c[2] = o.pos[2];
+  }
 }
 
 static std::string uniqName(const std::string& base) {
@@ -87,10 +96,9 @@ static std::string uniqName(const std::string& base) {
 // finger went down: is it on one of the gizmo arrows?
 static void tryStartDrag(float x, float y) {
   S.dragAxis = -1;
-  if (!hasSel()) return;
-  const Obj& o = S.scene.objs[S.sel];
+  if (!anySel()) return;
   float c[3];
-  selCenter(o, c);
+  selCenter(c);
   float len, th;
   gizmoSize(S.fcam, c, &len, &th);
   Ray r = makeRay(S.fcam, S.w, S.h, x, y);
@@ -101,23 +109,44 @@ static void tryStartDrag(float x, float y) {
   if (!ok) return;
   S.dragAxis = a;
   S.dragT0 = t;
-  for (int i = 0; i < 3; i++) { S.dragC[i] = c[i]; S.dragPos[i] = o.pos[i]; S.dragScl[i] = o.scl[i]; }
+  for (int i = 0; i < 3; i++) {
+    S.dragC[i] = c[i];
+    if (playerSel()) { S.dragPos[i] = S.scene.player.spawn[i]; S.dragScl[i] = 1; }
+    else { S.dragPos[i] = S.scene.objs[S.sel].pos[i]; S.dragScl[i] = S.scene.objs[S.sel].scl[i]; }
+  }
 }
 
 static void applyDrag(float x, float y) {
-  if (!hasSel() || S.dragAxis < 0) return;
+  if (!anySel() || S.dragAxis < 0) return;
   Ray r = makeRay(S.fcam, S.w, S.h, x, y);
   bool ok;
   float t = axisParam(S.dragC, S.dragAxis, r, &ok);
   if (!ok) return;
   float d = t - S.dragT0;
-  Obj& o = S.scene.objs[S.sel];
   int a = S.dragAxis;
+  if (playerSel()) {   // moves the spawn point
+    S.scene.player.spawn[a] = roundf((S.dragPos[a] + d) * 10.f) / 10.f;
+    return;
+  }
+  Obj& o = S.scene.objs[S.sel];
   if (S.ui.tool == 0) {
     o.pos[a] = roundf((S.dragPos[a] + d) * 10.f) / 10.f;
   } else {
     o.scl[a] = std::max(0.1f, roundf((S.dragScl[a] + d * 2.f) * 10.f) / 10.f);
   }
+}
+
+// fly the free camera so the selection is in front of it
+static void focusSelection() {
+  float c[3];
+  selCenter(c);
+  float size = 1.f;
+  if (hasSel()) { const Obj& o = S.scene.objs[S.sel]; size = std::max(o.scl[0], std::max(o.scl[1], o.scl[2])); }
+  float d = std::max(4.f, size * 2.5f);
+  float cp = cosf(S.fcam.pitch), sp = sinf(S.fcam.pitch);
+  S.fcam.x = c[0] + sinf(S.fcam.yaw) * cp * d;
+  S.fcam.y = std::max(0.3f, c[1] - sp * d);
+  S.fcam.z = c[2] + cosf(S.fcam.yaw) * cp * d;
 }
 
 static void handleCmd(int cmd) {
@@ -128,15 +157,16 @@ static void handleCmd(int cmd) {
     o.name = uniqName(o.type);
     o.pos[0] = roundf((S.fcam.x - sinf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
     o.pos[2] = roundf((S.fcam.z - cosf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
-    const float* c = paletteColor(S.colorIdx);
+    const float* c = paletteColor(S.colorIdx++);   // each new block gets the next color
     for (int i = 0; i < 3; i++) o.col[i] = c[i];
     objs.push_back(o);
     S.sel = (int)objs.size() - 1;
     S.ui.notify("ADDED");
-  } else if (cmd == CMD_COLOR && hasSel()) {
-    S.colorIdx++;
-    const float* c = paletteColor(S.colorIdx);
-    for (int i = 0; i < 3; i++) objs[S.sel].col[i] = c[i];
+  } else if (cmd == CMD_FOCUS && anySel()) {
+    focusSelection();
+  } else if (cmd == CMD_PLAYER) {
+    S.sel = -2;            // pick the test player; the PROPS panel opens with its model / speed / jump
+    focusSelection();
   } else if (cmd == CMD_COPY && hasSel()) {
     Obj o = objs[S.sel];
     o.name = uniqName(o.type);
@@ -277,7 +307,7 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
-    if (S.sel >= (int)S.scene.objs.size()) S.sel = -1;
+    if (S.sel >= (int)S.scene.objs.size() || S.sel < -2) S.sel = -1;
     const bool edit = S.ui.edit;
 
     // joystick -> mx, my  (-1..1)
@@ -305,8 +335,14 @@ void android_main(android_app* app) {
     }
 
     PlayerPose pose;
-    pose.visible = S.scene.player.third;
-    pose.x = S.cam.x; pose.y = S.cam.y - 1.6f; pose.z = S.cam.z; pose.yaw = S.face;
+    pose.yaw = S.face;
+    if (edit) {   // editing: the test player is gone, except when you select it to change it
+      pose.visible = playerSel();
+      pose.x = S.scene.player.spawn[0]; pose.y = S.scene.player.spawn[1]; pose.z = S.scene.player.spawn[2];
+    } else {
+      pose.visible = S.scene.player.third;
+      pose.x = S.cam.x; pose.y = S.cam.y - 1.6f; pose.z = S.cam.z;
+    }
 
     // the camera you see through while playing
     Camera playView = S.cam;
@@ -320,7 +356,13 @@ void android_main(android_app* app) {
     }
 
     if (edit && !S.wasEdit) { S.fcam = playView; S.sel = -1; S.dragAxis = -1; }  // free cam starts where you were
-    if (!edit && S.wasEdit) { S.sel = -1; S.dragAxis = -1; }
+    if (!edit && S.wasEdit) {   // PLAY: start fresh at the spawn point
+      S.sel = -1; S.dragAxis = -1;
+      S.cam.x = S.scene.player.spawn[0];
+      S.cam.y = S.scene.player.spawn[1] + 1.6f;
+      S.cam.z = S.scene.player.spawn[2];
+      S.player = Player();
+    }
     S.wasEdit = edit;
 
     if (edit) {
@@ -336,22 +378,24 @@ void android_main(android_app* app) {
     }
 
     GizmoView gz;
-    if (edit && hasSel()) {
-      const Obj& o = S.scene.objs[S.sel];
+    if (edit && anySel()) {
       gz.on = true;
-      selCenter(o, gz.pos);
-      for (int i = 0; i < 3; i++) gz.scl[i] = o.scl[i];
-      gz.tool = S.ui.tool;
+      selCenter(gz.pos);
+      if (playerSel()) { gz.scl[0] = 0.7f; gz.scl[1] = 1.8f; gz.scl[2] = 0.7f; gz.tool = 0; }
+      else {
+        const Obj& o = S.scene.objs[S.sel];
+        for (int i = 0; i < 3; i++) gz.scl[i] = o.scl[i];
+        gz.tool = S.ui.tool;
+      }
       gz.active = S.dragAxis;
     }
-    S.ui.selName = hasSel() ? S.scene.objs[S.sel].name : "";
 
     S.ren.draw(S.scene, edit ? S.fcam : playView, S.w, S.h, S.set, pose, gz);
 
     StickView sv;
     sv.on = S.mt.id >= 0;
     sv.sx = S.mt.sx; sv.sy = S.mt.sy; sv.x = S.mt.x; sv.y = S.mt.y;
-    S.ui.frame(S.set, S.w, S.h, S.fps, sv);
+    S.ui.frame(S.set, S.scene, S.sel, S.w, S.h, S.fps, sv);
     eglSwapBuffers(S.dpy, S.surf);
   }
 }
