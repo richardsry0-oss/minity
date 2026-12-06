@@ -128,6 +128,20 @@ precision mediump float;
 void main() {}
 )";
 
+static const char* GIZ_VS = R"(#version 300 es
+layout(location=0) in vec3 aP;
+uniform mat4 uVP;
+uniform mat4 uM;
+void main() { gl_Position = uVP * uM * vec4(aP, 1.0); }
+)";
+
+static const char* GIZ_FS = R"(#version 300 es
+precision mediump float;
+uniform vec3 uCol;
+out vec4 o;
+void main() { o = vec4(uCol, 1.0); }
+)";
+
 static const char* PRESENT_VS = R"(#version 300 es
 out vec2 vUV;
 void main() {
@@ -372,14 +386,15 @@ bool Renderer::init() {
   skyProg = linkProgram(SKY_VS, SKY_FS);
   depthProg = linkProgram(DEPTH_VS, DEPTH_FS);
   presentProg = linkProgram(PRESENT_VS, PRESENT_FS);
-  if (!objProg || !skyProg || !depthProg || !presentProg) return false;
+  gizmoProg = linkProgram(GIZ_VS, GIZ_FS);
+  if (!objProg || !skyProg || !depthProg || !presentProg || !gizmoProg) return false;
   cube = makeCube();
   sphere = makeSphere();
   capsule = makeCapsule();
   return true;
 }
 
-void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st, const PlayerPose& pose) {
+void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st, const PlayerPose& pose, const GizmoView& gz) {
   const float PI = 3.14159265f;
   const Quality q = qualityInfo(st.quality);
   int rw = std::max(1, (int)(w * q.scale)), rh = std::max(1, (int)(h * q.scale));
@@ -510,6 +525,52 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
     glUniform3fv(oC, 1, it.col);
     glBindVertexArray(it.m->vao);
     glDrawElements(GL_TRIANGLES, it.m->count, GL_UNSIGNED_SHORT, 0);
+  }
+
+  // ---- editor gizmo: outline + arrows, drawn on top of everything ----
+  if (gz.on) {
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(gizmoProg);
+    glUniformMatrix4fv(U(gizmoProg, "uVP"), 1, GL_FALSE, VP);
+    GLint gM = U(gizmoProg, "uM"), gC = U(gizmoProg, "uCol");
+    glBindVertexArray(cube.vao);
+    auto box = [&](float cx, float cy2, float cz, float sx, float sy2, float sz, const float* col) {
+      float Mm[16];
+      modelRY(Mm, cx, cy2, cz, sx, sy2, sz, 0);
+      glUniformMatrix4fv(gM, 1, GL_FALSE, Mm);
+      glUniform3fv(gC, 1, col);
+      glDrawElements(GL_TRIANGLES, cube.count, GL_UNSIGNED_SHORT, 0);
+    };
+    const float YEL[3] = {1.f, 0.9f, 0.2f};
+    const float AXC[3][3] = {{0.95f, 0.2f, 0.2f}, {0.3f, 0.9f, 0.3f}, {0.25f, 0.45f, 1.f}};
+    float dx = gz.pos[0] - cam.x, dy = gz.pos[1] - cam.y, dz = gz.pos[2] - cam.z;
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+
+    // yellow outline around the selected block
+    float hx = gz.scl[0] / 2, hy = gz.scl[1] / 2, hz = gz.scl[2] / 2, t = std::max(0.02f, 0.006f * dist);
+    for (int a = -1; a <= 1; a += 2)
+      for (int b = -1; b <= 1; b += 2) {
+        box(gz.pos[0], gz.pos[1] + a * hy, gz.pos[2] + b * hz, gz.scl[0], t, t, YEL);
+        box(gz.pos[0] + a * hx, gz.pos[1], gz.pos[2] + b * hz, t, gz.scl[1], t, YEL);
+        box(gz.pos[0] + a * hx, gz.pos[1] + b * hy, gz.pos[2], t, t, gz.scl[2], YEL);
+      }
+
+    // arrows: red X, green Y, blue Z
+    float L, th;
+    gizmoSize(cam, gz.pos, &L, &th);
+    float wd = L * 0.045f, tip = L * (gz.tool == 1 ? 0.2f : 0.13f);
+    for (int a = 0; a < 3; a++) {
+      const float* col = (gz.active == a) ? YEL : AXC[a];
+      float sc3[3] = {wd, wd, wd};
+      sc3[a] = L;
+      float cen[3] = {gz.pos[0], gz.pos[1], gz.pos[2]};
+      cen[a] += L / 2;
+      box(cen[0], cen[1], cen[2], sc3[0], sc3[1], sc3[2], col);
+      float tp[3] = {gz.pos[0], gz.pos[1], gz.pos[2]};
+      tp[a] += L;
+      box(tp[0], tp[1], tp[2], tip, tip, tip, col);
+    }
+    glEnable(GL_DEPTH_TEST);
   }
 
   // ---- 3) put the scene texture on the screen ----

@@ -24,14 +24,10 @@ static void parseColor(const string& s, float* c) {
     if (s == n.n) { c[0] = n.r; c[1] = n.g; c[2] = n.b; return; }
 }
 
-// Runs one script file. "load other.txt" runs another script from assets.
-static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth) {
-  if (depth > 4) return false;
-  AAsset* a = AAssetManager_open(am, file.c_str(), AASSET_MODE_BUFFER);
-  if (!a) return false;
-  string txt((const char*)AAsset_getBuffer(a), AAsset_getLength(a));
-  AAsset_close(a);
+static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth);
 
+// Runs script text line by line. "load other.txt" runs another script from assets.
+static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) {
   istringstream in(txt);
   string line;
   while (getline(in, line)) {
@@ -69,6 +65,15 @@ static bool runScript(AAssetManager* am, const string& file, Scene& sc, int dept
       else if (p[0] == "color" && p.size() >= 3) parseColor(p[2], o->col);
     }
   }
+}
+
+static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth) {
+  if (depth > 4) return false;
+  AAsset* a = AAssetManager_open(am, file.c_str(), AASSET_MODE_BUFFER);
+  if (!a) return false;
+  string txt((const char*)AAsset_getBuffer(a), AAsset_getLength(a));
+  AAsset_close(a);
+  runText(am, txt, sc, depth);
   return true;
 }
 
@@ -76,4 +81,18 @@ bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
   sc.objs.clear();
   sc.player = PlayerCfg();
   return runScript(am, file, sc, 0);
+}
+
+// level saved by the editor: replaces the blocks from game.txt
+bool loadLevel(AAssetManager* am, const std::string& path, Scene& sc) {
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) return false;
+  string txt;
+  char buf[1024];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) txt.append(buf, n);
+  fclose(f);
+  sc.objs.clear();
+  runText(am, txt, sc, 1);
+  return true;
 }

@@ -42,11 +42,32 @@ struct Player { float vy = 0; bool ground = true; };
 struct PlayerPose { bool visible = false; float x = 0, y = 0, z = 0, yaw = 0; };  // feet position
 struct StickView { bool on = false; float sx = 0, sy = 0, x = 0, y = 0; };
 
+// editor gizmo: where it sits and what it shows
+struct GizmoView {
+  bool on = false;
+  float pos[3] = {0, 0, 0};   // center of the selected block
+  float scl[3] = {1, 1, 1};
+  int tool = 0;               // 0 move, 1 scale
+  int active = -1;            // axis being dragged
+};
+
+struct Ray { float o[3]; float d[3]; };
+
 // physics.cpp: walk, jump, land on boxes, get blocked by walls
 void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, float dt, bool jump, float jumpSpeed);
 
 // scene.cpp
 bool loadScene(AAssetManager* am, const char* file, Scene& out);
+bool loadLevel(AAssetManager* am, const std::string& path, Scene& out);  // saved editor level
+
+// editor.cpp: picking, gizmo dragging math, saving
+Ray makeRay(const Camera& c, int w, int h, float x, float y);
+int pickObject(const Scene& sc, const Ray& r);
+void gizmoSize(const Camera& c, const float center[3], float* len, float* thresh);
+int pickAxis(const float center[3], float len, float thresh, const Ray& r);
+float axisParam(const float center[3], int axis, const Ray& r, bool* ok);
+bool saveLevel(const std::string& path, const Scene& sc);
+const float* paletteColor(int i);
 
 // ui.cpp
 bool loadSettings(const std::string& path, Settings& s);
@@ -59,10 +80,11 @@ struct Mesh { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; };
 
 struct Renderer {
   bool init();
-  void draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st, const PlayerPose& pose);
+  void draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st,
+            const PlayerPose& pose, const GizmoView& gz);
   void ensureScene(int w, int h);
   void ensureShadow(int size);
-  unsigned objProg = 0, skyProg = 0, depthProg = 0, presentProg = 0;
+  unsigned objProg = 0, skyProg = 0, depthProg = 0, presentProg = 0, gizmoProg = 0;
   Mesh cube, sphere, capsule;
   unsigned sceneFbo = 0, sceneTex = 0, sceneDepth = 0;
   int fbW = 0, fbH = 0;
@@ -70,7 +92,11 @@ struct Renderer {
   int shadowSize = 0;
 };
 
-// ui.cpp: tiny touch UI drawn with OpenGL (settings button + panel)
+// ui.cpp: tiny touch UI drawn with OpenGL
+enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT };
+
+struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // round hold-button (x, y, radius)
+
 struct UI {
   void init();
   void frame(Settings& s, int w, int h, float fps, const StickView& st);
@@ -79,20 +105,25 @@ struct UI {
   void move(int id, float x, float y);
   bool up(int id);
   void cancel();
+  void notify(const char* msg) { toast = msg; toastTime = 1.6f; }
 
   Settings def;
   std::string savePath;
-  bool open = false;
+  bool open = false;            // settings panel
+  bool edit = false;            // editor mode
+  int tool = 0;                 // 0 move, 1 scale
+  int cmd = CMD_NONE;           // set when an editor button is tapped
+  std::string selName;          // name of the selected block (set by main)
+  Hold hb[2];                   // JUMP, or UP / DOWN while editing
 
   unsigned prog = 0, vao = 0, vbo = 0, tex = 0;
   int uiId = -1;
   float px = 0, py = 0, qx = 0, qy = 0;
   bool pressed = false, held = false, dirty = false;
   int activeSlider = -1;
-  float btnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0};
+  float btnR[4] = {0, 0, 0, 0}, editBtnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0}, edR[4] = {0, 0, 0, 0};
   Settings* cur = nullptr;
-  int jumpId = -1;
-  bool jumpHeld = false;
-  float jumpC[3] = {0, 0, 0};
+  std::string toast;
+  float toastTime = 0;
   std::vector<float> v;
 };

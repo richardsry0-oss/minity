@@ -2,16 +2,22 @@
 #include <android/log.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
-#include <chrono>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include "engine.h"
 
 #ifndef EGL_OPENGL_ES3_BIT
 #define EGL_OPENGL_ES3_BIT 0x40
 #endif
 
-struct Touch { int id = -1; float sx = 0, sy = 0, x = 0, y = 0; };
+struct Touch { int id = -1; float sx = 0, sy = 0, x = 0, y = 0; long long ms = 0; };
+
+static long long nowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 struct State {
   EGLDisplay dpy = EGL_NO_DISPLAY;
@@ -19,16 +25,21 @@ struct State {
   EGLContext ctx = EGL_NO_CONTEXT;
   bool active = false;
   int w = 1, h = 1;
-  Camera cam;
+  Camera cam;    // the player's eye
+  Camera fcam;   // free camera used by the editor
   Scene scene;
   Renderer ren;
   UI ui;
   Player player;
-  bool spawned = false;
-  float face = 0;
   Settings set, def;
-  float fps = 60;
-  Touch mt, lt;  // move (left half) and look (right half)
+  AAssetManager* am = nullptr;
+  std::string levelPath;
+  bool loaded = false, wasEdit = false;
+  float face = 0, fps = 60;
+  Touch mt, lt;  // move (left half) and look / drag (right half)
+  // editor
+  int sel = -1, dragAxis = -1, colorIdx = 0;
+  float dragT0 = 0, dragC[3] = {0, 0, 0}, dragPos[3] = {0, 0, 0}, dragScl[3] = {1, 1, 1};
 };
 static State S;
 
@@ -57,13 +68,113 @@ static void termEGL() {
   S.dpy = EGL_NO_DISPLAY; S.ctx = EGL_NO_CONTEXT; S.surf = EGL_NO_SURFACE;
 }
 
+// ---------------- editor helpers ----------------
+static bool hasSel() { return S.sel >= 0 && S.sel < (int)S.scene.objs.size(); }
+
+static void selCenter(const Obj& o, float* c) {
+  c[0] = o.pos[0]; c[1] = o.pos[1] + o.scl[1] * 0.5f; c[2] = o.pos[2];
+}
+
+static std::string uniqName(const std::string& base) {
+  for (int n = 1;; n++) {
+    std::string s = base + std::to_string(n);
+    bool used = false;
+    for (const Obj& o : S.scene.objs) if (o.name == s) used = true;
+    if (!used) return s;
+  }
+}
+
+// finger went down: is it on one of the gizmo arrows?
+static void tryStartDrag(float x, float y) {
+  S.dragAxis = -1;
+  if (!hasSel()) return;
+  const Obj& o = S.scene.objs[S.sel];
+  float c[3];
+  selCenter(o, c);
+  float len, th;
+  gizmoSize(S.fcam, c, &len, &th);
+  Ray r = makeRay(S.fcam, S.w, S.h, x, y);
+  int a = pickAxis(c, len, th, r);
+  if (a < 0) return;
+  bool ok;
+  float t = axisParam(c, a, r, &ok);
+  if (!ok) return;
+  S.dragAxis = a;
+  S.dragT0 = t;
+  for (int i = 0; i < 3; i++) { S.dragC[i] = c[i]; S.dragPos[i] = o.pos[i]; S.dragScl[i] = o.scl[i]; }
+}
+
+static void applyDrag(float x, float y) {
+  if (!hasSel() || S.dragAxis < 0) return;
+  Ray r = makeRay(S.fcam, S.w, S.h, x, y);
+  bool ok;
+  float t = axisParam(S.dragC, S.dragAxis, r, &ok);
+  if (!ok) return;
+  float d = t - S.dragT0;
+  Obj& o = S.scene.objs[S.sel];
+  int a = S.dragAxis;
+  if (S.ui.tool == 0) {
+    o.pos[a] = roundf((S.dragPos[a] + d) * 10.f) / 10.f;
+  } else {
+    o.scl[a] = std::max(0.1f, roundf((S.dragScl[a] + d * 2.f) * 10.f) / 10.f);
+  }
+}
+
+static void handleCmd(int cmd) {
+  auto& objs = S.scene.objs;
+  if (cmd == CMD_ADD_CUBE || cmd == CMD_ADD_SPHERE) {
+    Obj o;
+    o.type = cmd == CMD_ADD_CUBE ? "cube" : "sphere";
+    o.name = uniqName(o.type);
+    o.pos[0] = roundf((S.fcam.x - sinf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
+    o.pos[2] = roundf((S.fcam.z - cosf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
+    const float* c = paletteColor(S.colorIdx);
+    for (int i = 0; i < 3; i++) o.col[i] = c[i];
+    objs.push_back(o);
+    S.sel = (int)objs.size() - 1;
+    S.ui.notify("ADDED");
+  } else if (cmd == CMD_COLOR && hasSel()) {
+    S.colorIdx++;
+    const float* c = paletteColor(S.colorIdx);
+    for (int i = 0; i < 3; i++) objs[S.sel].col[i] = c[i];
+  } else if (cmd == CMD_COPY && hasSel()) {
+    Obj o = objs[S.sel];
+    o.name = uniqName(o.type);
+    o.pos[0] += 1.f;
+    objs.push_back(o);
+    S.sel = (int)objs.size() - 1;
+    S.ui.notify("COPIED");
+  } else if (cmd == CMD_DELETE && hasSel()) {
+    objs.erase(objs.begin() + S.sel);
+    S.sel = -1;
+    S.ui.notify("DELETED");
+  } else if (cmd == CMD_SAVE) {
+    S.ui.notify(saveLevel(S.levelPath, S.scene) ? "SAVED" : "SAVE FAILED");
+  } else if (cmd == CMD_REVERT) {
+    remove(S.levelPath.c_str());
+    loadScene(S.am, "game.txt", S.scene);
+    S.sel = -1;
+    S.ui.notify("BACK TO game.txt");
+  }
+}
+
+// ---------------- app glue ----------------
 static void onCmd(android_app* app, int32_t cmd) {
   if (cmd == APP_CMD_INIT_WINDOW) {
     if (app->window && initEGL(app->window)) {
       eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
       eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
       if (S.ren.init()) {
-        loadScene(app->activity->assetManager, "game.txt", S.scene);
+        S.am = app->activity->assetManager;
+        S.levelPath = std::string(app->activity->internalDataPath) + "/level.txt";
+        if (!S.loaded) {  // only once, so unsaved edits survive leaving the app
+          loadScene(S.am, "game.txt", S.scene);
+          loadLevel(S.am, S.levelPath, S.scene);  // your saved editor level wins
+          S.cam.x = S.scene.player.spawn[0];
+          S.cam.y = S.scene.player.spawn[1] + 1.6f;
+          S.cam.z = S.scene.player.spawn[2];
+          S.loaded = true;
+        }
         // defaults come from game.txt, saved settings (if any) win
         S.def = Settings();
         S.def.sunElev = S.scene.sunElev;
@@ -71,12 +182,6 @@ static void onCmd(android_app* app, int32_t cmd) {
         std::string path = std::string(app->activity->internalDataPath) + "/settings.txt";
         S.set = S.def;
         loadSettings(path, S.set);
-        if (!S.spawned) {  // PlayerScript decides where you start
-          S.cam.x = S.scene.player.spawn[0];
-          S.cam.y = S.scene.player.spawn[1] + 1.6f;
-          S.cam.z = S.scene.player.spawn[2];
-          S.spawned = true;
-        }
         S.ui.def = S.def;
         S.ui.savePath = path;
         S.ui.init();
@@ -89,6 +194,8 @@ static void onCmd(android_app* app, int32_t cmd) {
   }
 }
 
+static Camera& lookCam() { return S.ui.edit ? S.fcam : S.cam; }
+
 static int32_t onInput(android_app*, AInputEvent* e) {
   if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
   int32_t a = AMotionEvent_getAction(e);
@@ -99,9 +206,12 @@ static int32_t onInput(android_app*, AInputEvent* e) {
     int id = AMotionEvent_getPointerId(e, idx);
     float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
     if (S.ui.down(id, x, y)) return 1;  // touch landed on the UI
-    Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y;
+    Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y; t.ms = nowMs();
     if (x < S.w / 2.f && S.mt.id < 0) S.mt = t;
-    else if (S.lt.id < 0) S.lt = t;
+    else if (S.lt.id < 0) {
+      S.lt = t;
+      if (S.ui.edit) tryStartDrag(x, y);  // grabbed a gizmo arrow?
+    }
   } else if (act == AMOTION_EVENT_ACTION_MOVE) {
     size_t n = AMotionEvent_getPointerCount(e);
     for (size_t i = 0; i < n; i++) {
@@ -110,21 +220,33 @@ static int32_t onInput(android_app*, AInputEvent* e) {
       S.ui.move(id, x, y);
       if (id == S.mt.id) { S.mt.x = x; S.mt.y = y; }
       else if (id == S.lt.id) {
-        S.cam.yaw -= (x - S.lt.x) * 0.005f;
-        S.cam.pitch -= (y - S.lt.y) * 0.005f;
-        if (S.cam.pitch > 1.4f) S.cam.pitch = 1.4f;
-        if (S.cam.pitch < -1.4f) S.cam.pitch = -1.4f;
+        if (S.dragAxis >= 0) {
+          applyDrag(x, y);
+        } else {
+          Camera& c = lookCam();
+          c.yaw -= (x - S.lt.x) * 0.005f;
+          c.pitch -= (y - S.lt.y) * 0.005f;
+          if (c.pitch > 1.4f) c.pitch = 1.4f;
+          if (c.pitch < -1.4f) c.pitch = -1.4f;
+        }
         S.lt.x = x; S.lt.y = y;
       }
     }
   } else if (act == AMOTION_EVENT_ACTION_CANCEL) {
     S.ui.cancel();
-    S.mt.id = -1; S.lt.id = -1;
+    S.mt.id = -1; S.lt.id = -1; S.dragAxis = -1;
   } else if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_POINTER_UP) {
     int id = AMotionEvent_getPointerId(e, idx);
     S.ui.up(id);
     if (id == S.mt.id) S.mt.id = -1;
-    if (id == S.lt.id) S.lt.id = -1;
+    if (id == S.lt.id) {
+      // a quick tap in edit mode selects the block under your finger
+      bool tap = S.ui.edit && S.dragAxis < 0 &&
+                 hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f && nowMs() - S.lt.ms < 350;
+      if (tap) S.sel = pickObject(S.scene, makeRay(S.fcam, S.w, S.h, S.lt.x, S.lt.y));
+      S.dragAxis = -1;
+      S.lt.id = -1;
+    }
   }
   return 1;
 }
@@ -133,6 +255,7 @@ void android_main(android_app* app) {
   app->onAppCmd = onCmd;
   app->onInputEvent = onInput;
   auto last = std::chrono::steady_clock::now();
+  const float PI = 3.14159265f;
 
   while (true) {
     int events;
@@ -153,6 +276,11 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
 
+    if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    if (S.sel >= (int)S.scene.objs.size()) S.sel = -1;
+    const bool edit = S.ui.edit;
+
+    // joystick -> mx, my  (-1..1)
     float mx = 0, my = 0;
     if (S.mt.id >= 0) {
       float R = 44.f * UI::fsFor(S.w, S.h);
@@ -161,35 +289,65 @@ void android_main(android_app* app) {
       float len = sqrtf(mx * mx + my * my);
       if (len > 1) { mx /= len; my /= len; }
     }
-    const float speed = S.scene.player.speed;
-    const float PI = 3.14159265f;
-    float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
-    float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
-    stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.jumpHeld, S.scene.player.jump);
 
-    // turn the capsule toward where it is walking
-    if (dx * dx + dz * dz > 1e-8f) {
-      float diff = atan2f(-dx, -dz) - S.face;
-      while (diff > PI) diff -= 2 * PI;
-      while (diff < -PI) diff += 2 * PI;
-      S.face += diff * std::min(1.f, 12.f * dt);
+    if (!edit) {
+      // ---- play: walk, jump, collide ----
+      const float speed = S.scene.player.speed;
+      float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
+      float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
+      stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.hb[0].held, S.scene.player.jump);
+      if (dx * dx + dz * dz > 1e-8f) {  // turn the capsule toward where it walks
+        float diff = atan2f(-dx, -dz) - S.face;
+        while (diff > PI) diff -= 2 * PI;
+        while (diff < -PI) diff += 2 * PI;
+        S.face += diff * std::min(1.f, 12.f * dt);
+      }
     }
+
     PlayerPose pose;
     pose.visible = S.scene.player.third;
     pose.x = S.cam.x; pose.y = S.cam.y - 1.6f; pose.z = S.cam.z; pose.yaw = S.face;
 
-    // third person: camera floats behind the capsule
-    Camera view = S.cam;
+    // the camera you see through while playing
+    Camera playView = S.cam;
     if (S.scene.player.third) {
       float cp = cosf(S.cam.pitch), sp = sinf(S.cam.pitch);
       float fx = -sinf(S.cam.yaw) * cp, fy = sp, fz = -cosf(S.cam.yaw) * cp;
       float d = S.scene.player.camDist;
-      view.x = S.cam.x - fx * d;
-      view.y = std::max(0.3f, S.cam.y - 0.4f - fy * d);
-      view.z = S.cam.z - fz * d;
+      playView.x = S.cam.x - fx * d;
+      playView.y = std::max(0.3f, S.cam.y - 0.4f - fy * d);
+      playView.z = S.cam.z - fz * d;
     }
 
-    S.ren.draw(S.scene, view, S.w, S.h, S.set, pose);
+    if (edit && !S.wasEdit) { S.fcam = playView; S.sel = -1; S.dragAxis = -1; }  // free cam starts where you were
+    if (!edit && S.wasEdit) { S.sel = -1; S.dragAxis = -1; }
+    S.wasEdit = edit;
+
+    if (edit) {
+      // ---- free camera: joystick flies, UP / DOWN buttons climb ----
+      float cy = cosf(S.fcam.yaw), sy = sinf(S.fcam.yaw), cp = cosf(S.fcam.pitch), sp = sinf(S.fcam.pitch);
+      float fx = -sy * cp, fy = sp, fz = -cy * cp, rx = cy, rz = -sy;
+      float spd = 8.f * dt;
+      S.fcam.x += (rx * mx - fx * my) * spd;
+      S.fcam.y += (-fy * my) * spd;
+      S.fcam.z += (rz * mx - fz * my) * spd;
+      float climb = (S.ui.hb[0].held ? 1.f : 0.f) - (S.ui.hb[1].held ? 1.f : 0.f);
+      S.fcam.y = std::max(0.3f, S.fcam.y + climb * 6.f * dt);
+    }
+
+    GizmoView gz;
+    if (edit && hasSel()) {
+      const Obj& o = S.scene.objs[S.sel];
+      gz.on = true;
+      selCenter(o, gz.pos);
+      for (int i = 0; i < 3; i++) gz.scl[i] = o.scl[i];
+      gz.tool = S.ui.tool;
+      gz.active = S.dragAxis;
+    }
+    S.ui.selName = hasSel() ? S.scene.objs[S.sel].name : "";
+
+    S.ren.draw(S.scene, edit ? S.fcam : playView, S.w, S.h, S.set, pose, gz);
+
     StickView sv;
     sv.on = S.mt.id >= 0;
     sv.sx = S.mt.sx; sv.sy = S.mt.sy; sv.x = S.mt.x; sv.y = S.mt.y;

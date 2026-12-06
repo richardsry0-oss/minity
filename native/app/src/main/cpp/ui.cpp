@@ -2,9 +2,9 @@
 #include "font.h"
 #include <GLES3/gl3.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
 
 static const char* UI_VS = R"(#version 300 es
 layout(location=0) in vec2 aP;
@@ -73,7 +73,7 @@ static void rect(std::vector<float>& v, float x, float y, float w, float h, cons
   quad(v, x, y, w, h, u, 0.5f, u, 0.5f, c);
 }
 
-// circle: uses u in [-2,-1] as a marker, the shader draws the round shape
+// circle: u in [-2,-1] is a marker, the shader draws the round shape
 static void circle(std::vector<float>& v, float cx, float cy, float r, const float* c) {
   quad(v, cx - r, cy - r, 2 * r, 2 * r, -2.f, 0.f, -1.f, 1.f, c);
 }
@@ -120,7 +120,7 @@ void UI::init() {
   glBindVertexArray(0);
 
   uiId = -1; pressed = held = dirty = false; activeSlider = -1;
-  jumpId = -1; jumpHeld = false;
+  for (Hold& b : hb) { b.id = -1; b.held = false; }
 }
 
 int UI::fsFor(int w, int h) {
@@ -128,15 +128,15 @@ int UI::fsFor(int w, int h) {
 }
 
 bool UI::down(int id, float x, float y) {
-  {
-    float dx = x - jumpC[0], dy = y - jumpC[1];
-    if (jumpC[2] > 0 && jumpId < 0 && dx * dx + dy * dy <= jumpC[2] * jumpC[2]) {
-      jumpId = id; jumpHeld = true;
+  for (Hold& b : hb) {
+    float dx = x - b.c[0], dy = y - b.c[1];
+    if (b.c[2] > 0 && b.id < 0 && dx * dx + dy * dy <= b.c[2] * b.c[2]) {
+      b.id = id; b.held = true;
       return true;
     }
   }
-  bool hit = (x >= btnR[0] && x <= btnR[0] + btnR[2] && y >= btnR[1] && y <= btnR[1] + btnR[3]) ||
-             (open && x >= panR[0] && x <= panR[0] + panR[2] && y >= panR[1] && y <= panR[1] + panR[3]);
+  auto in = [&](const float* r) { return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
+  bool hit = in(btnR) || in(editBtnR) || (open && in(panR)) || (edit && in(edR));
   if (!hit || uiId >= 0) return false;
   uiId = id; px = qx = x; py = qy = y;
   pressed = true; held = true;
@@ -148,7 +148,8 @@ void UI::move(int id, float x, float y) {
 }
 
 bool UI::up(int id) {
-  if (id == jumpId) { jumpId = -1; jumpHeld = false; return true; }
+  for (Hold& b : hb)
+    if (id == b.id) { b.id = -1; b.held = false; return true; }
   if (id != uiId) return false;
   uiId = -1; held = false; activeSlider = -1;
   if (dirty && cur) saveSettings(savePath, *cur);
@@ -156,7 +157,10 @@ bool UI::up(int id) {
   return true;
 }
 
-void UI::cancel() { jumpId = -1; jumpHeld = false; up(uiId); }
+void UI::cancel() {
+  for (Hold& b : hb) { b.id = -1; b.held = false; }
+  up(uiId);
+}
 
 void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   cur = &s;
@@ -172,7 +176,7 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
     return qx >= x && qx <= x + bw && qy >= y && qy <= y + bh;
   };
 
-  // on-screen joystick (appears where your left thumb lands) and jump button
+  // on-screen joystick (appears where your left thumb lands)
   const float JR = 44.f * fs;
   float scx, scy, kx, ky;
   if (st.on) {
@@ -187,17 +191,69 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
   const float HB[4] = {1, 1, 1, st.on ? 0.22f : 0.12f}, HK[4] = {1, 1, 1, st.on ? 0.55f : 0.3f};
   circle(v, scx, scy, JR, HB);
   circle(v, kx, ky, JR * 0.42f, HK);
-  jumpC[0] = w - JR * 1.9f; jumpC[1] = h - JR * 1.9f; jumpC[2] = JR * 0.8f;
-  const float JB[4] = {1, 1, 1, jumpHeld ? 0.5f : 0.25f};
-  circle(v, jumpC[0], jumpC[1], jumpC[2], JB);
-  text(v, jumpC[0] - 2 * cw, jumpC[1] - ch / 2, "JUMP", fs, WHITE);
 
-  // settings button
+  // hold buttons: JUMP while playing, UP / DOWN while editing
+  if (!edit) {
+    hb[0].c[0] = w - JR * 1.9f; hb[0].c[1] = h - JR * 1.9f; hb[0].c[2] = JR * 0.8f;
+    hb[1].c[2] = 0;
+  } else {
+    hb[0].c[0] = w - JR * 1.9f; hb[0].c[1] = h - JR * 3.5f; hb[0].c[2] = JR * 0.7f;
+    hb[1].c[0] = w - JR * 1.9f; hb[1].c[1] = h - JR * 1.7f; hb[1].c[2] = JR * 0.7f;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (hb[i].c[2] <= 0) continue;
+    const float C[4] = {1, 1, 1, hb[i].held ? 0.5f : 0.25f};
+    circle(v, hb[i].c[0], hb[i].c[1], hb[i].c[2], C);
+    const char* lb = !edit ? "JUMP" : (i == 0 ? "UP" : "DOWN");
+    text(v, hb[i].c[0] - strlen(lb) * cw / 2, hb[i].c[1] - ch / 2, lb, fs, WHITE);
+  }
+
+  // top buttons: SETTINGS and EDIT / PLAY
   float bx = pad, by = pad, bw = 8 * cw + 2 * pad, bh = ch + 2 * pad;
   btnR[0] = bx; btnR[1] = by; btnR[2] = bw; btnR[3] = bh;
   rect(v, bx, by, bw, bh, open ? ON : DARK);
   text(v, bx + pad, by + pad, "SETTINGS", fs, WHITE);
   if (press && hit(bx, by, bw, bh)) open = !open;
+
+  float ex = bx + bw + gap, ew = 4 * cw + 2 * pad;
+  editBtnR[0] = ex; editBtnR[1] = by; editBtnR[2] = ew; editBtnR[3] = bh;
+  if (press && hit(ex, by, ew, bh)) edit = !edit;
+  rect(v, ex, by, ew, bh, edit ? ON : DARK);
+  text(v, ex + pad, by + pad, edit ? "PLAY" : "EDIT", fs, WHITE);
+
+  float topEnd = by + bh;
+  edR[0] = edR[1] = edR[2] = edR[3] = 0;
+  if (edit) {
+    char sb[48];
+    if (selName.empty()) snprintf(sb, sizeof sb, "TAP A BLOCK");
+    else snprintf(sb, sizeof sb, "SEL: %s", selName.c_str());
+    float lw = strlen(sb) * cw + 2 * pad;
+    rect(v, ex + ew + gap, by, lw, bh, DARK);
+    text(v, ex + ew + gap + pad, by + pad, sb, fs, WHITE);
+
+    // editor toolbar (wraps to a second row on narrow screens)
+    struct Tb { const char* l; int c; };
+    static const Tb TB[] = {{"MOVE", -1}, {"SCALE", -2}, {"+CUBE", CMD_ADD_CUBE}, {"+SPHERE", CMD_ADD_SPHERE},
+                            {"COLOR", CMD_COLOR}, {"COPY", CMD_COPY}, {"DELETE", CMD_DELETE},
+                            {"SAVE", CMD_SAVE}, {"REVERT", CMD_REVERT}};
+    const float rowH = ch + pad, maxX = w - pad;
+    float tx = pad, ty = by + bh + gap, x1 = tx, y1 = ty;
+    for (const Tb& t : TB) {
+      float bwid = (strlen(t.l) + 2) * cw;
+      if (x1 + bwid > maxX) { x1 = tx; y1 += rowH + gap; }
+      bool on = (t.c == -1 && tool == 0) || (t.c == -2 && tool == 1);
+      rect(v, x1, y1, bwid, rowH, on ? ON : BTN);
+      text(v, x1 + cw, y1 + (rowH - ch) / 2, t.l, fs, WHITE);
+      if (press && hit(x1, y1, bwid, rowH)) {
+        if (t.c == -1) tool = 0;
+        else if (t.c == -2) tool = 1;
+        else cmd = t.c;
+      }
+      x1 += bwid + gap;
+    }
+    edR[0] = tx; edR[1] = ty; edR[2] = w - 2 * pad; edR[3] = y1 + rowH - ty;
+    topEnd = y1 + rowH;
+  }
 
   // fps counter (top right)
   char fb[24];
@@ -210,7 +266,7 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
     const float PW = 26 * cw, qH = ch + pad, trH = ch + pad;
     const float blk = ch + gap + trH + 2 * gap;
     const float PH = pad + ch + gap + qH + 2 * gap + 4 * blk + (ch + pad) + pad;
-    const float x = pad, y = by + bh + gap;
+    const float x = pad, y = topEnd + gap;
     panR[0] = x; panR[1] = y; panR[2] = PW; panR[3] = PH;
     rect(v, x, y, PW, PH, DARK);
 
@@ -257,6 +313,14 @@ void UI::frame(Settings& s, int w, int h, float fps, const StickView& st) {
     rect(v, x0, cy, rw, rh, BTN);
     text(v, x0 + cw, cy + (rh - ch) / 2, "RESET", fs, WHITE);
     if (press && hit(x0, cy, rw, rh)) { s = def; dirty = true; }
+  }
+
+  // short message (SAVED, ADDED ...)
+  if (toastTime > 0) {
+    toastTime -= 1.f / std::max(fps, 10.f);
+    float tw = toast.size() * cw + 4 * pad;
+    rect(v, (w - tw) / 2, h * 0.12f, tw, ch + 2 * pad, DARK);
+    text(v, (w - tw) / 2 + 2 * pad, h * 0.12f + pad, toast.c_str(), fs, WHITE);
   }
 
   // draw
