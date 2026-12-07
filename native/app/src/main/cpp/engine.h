@@ -123,6 +123,63 @@ struct Renderer {
   int shadowSize = 0;
 };
 
+// zyo + script files
+std::string zyoPeekError();
+void setUserScriptDir(const std::string& dir);
+void reloadZyo(AAssetManager* am);
+
+// ui.cpp helpers shared with codeedit.cpp
+void uiRect(std::vector<float>& v, float x, float y, float w, float h, const float* c);
+void uiText(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c);
+
+// codeedit.cpp: in-app ZyoSlash+ editor
+enum { K_CHAR, K_SHIFT, K_BACK, K_ENTER, K_LEFT, K_RIGHT, K_SYM, K_SNIP, K_SAVE, K_RUN, K_CLOSE, K_FILES, K_OPEN, K_DEL, K_NEW };
+enum { ED_NONE = 0, ED_RUN = 1 };
+
+struct CKey {
+  float x = 0, y = 0, w = 0, h = 0;
+  int type = K_CHAR, idx = 0;
+  char c = 0;
+  std::string text, label;
+  float col[4] = {0.24f, 0.25f, 0.3f, 1};
+};
+
+struct CodeEditor {
+  bool open = false, showFiles = false, dirty = false, shift = false, symbols = false, follow = true;
+  AAssetManager* am = nullptr;
+  std::string dir;                       // folder for your scripts (inside the app's storage)
+  std::string fileName, status;
+  std::vector<std::string> lines = {""};
+  int cl = 0, cc = 0, colOff = 0, errLine = -1, cmd = ED_NONE;
+  float scrollY = 0;
+  std::vector<std::string> fileNames;
+  std::vector<char> fileUser;
+  // layout / touch (rebuilt every frame)
+  std::vector<CKey> keys;
+  float tx = 0, ty = 0, tw = 0, th = 0, lineH = 20, charW = 16, gutter = 64, blink = 0;
+  int efs = 2;
+  int scrollId = -1, colStart = 0, heldId = -1;
+  float downX = 0, downY = 0, scrollStart = 0, heldTime = 0, repeatTime = 0;
+  bool moved = false;
+  CKey heldKey;
+
+  void refreshList();
+  void openFile(const std::string& name);
+  void save();
+  void newScript();
+  void deleteUser(const std::string& name);
+  void setError(const std::string& e);
+  void typeStr(const std::string& s);
+  void enter();
+  void backspace();
+  void moveH(int d);
+  void press(const CKey& k);
+  void down(int id, float x, float y);
+  void move(int id, float x, float y);
+  void up(int id);
+  void draw(std::vector<float>& v, int w, int h, int fs, float dt);
+};
+
 // ui.cpp: tiny touch UI drawn with OpenGL
 enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER };
 
@@ -146,6 +203,10 @@ struct UI {
   int cmd = CMD_NONE;           // set when an editor button is tapped
   bool showExp = false, showProp = false, showColor = false;   // editor panels
   Hold hb[2];                   // JUMP, or UP / DOWN while editing
+  CodeEditor ed;                // the script editor (full screen)
+  float codeBtnR[4] = {0, 0, 0, 0};
+  void flush(int w, int h);
+  void drawToast(int w, int h, float fps);
 
   unsigned prog = 0, vao = 0, vbo = 0, tex = 0;
   int uiId = -1;

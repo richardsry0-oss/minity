@@ -151,6 +151,23 @@ static void focusSelection() {
   S.fcam.z = c[2] + cosf(S.fcam.yaw) * cp * d;
 }
 
+// PLAY: scripts reload, the player starts at the spawn point, blocks start as built
+static void startPlay(bool fromEdit) {
+  S.sel = -1; S.dragAxis = -1;
+  if (fromEdit) S.snap = S.scene.objs;      // scripts will move / hide blocks; we put them back when you edit again
+  else S.scene.objs = S.snap;               // restarting while playing
+  S.cam.x = S.scene.player.spawn[0];
+  S.cam.y = S.scene.player.spawn[1] + 1.6f;
+  S.cam.z = S.scene.player.spawn[2];
+  S.player = Player();
+  reloadZyo(S.am);                          // picks up anything you saved in the code editor
+  scriptStart(S.scene);
+  S.time = 0;
+  std::string m;
+  zyoStart(S.scene, S.cam, S.player, &m);
+  if (!m.empty()) S.ui.notify(m.c_str());
+}
+
 static void handleCmd(int cmd) {
   auto& objs = S.scene.objs;
   if (cmd == CMD_ADD_CUBE || cmd == CMD_ADD_SPHERE) {
@@ -202,9 +219,14 @@ static void onCmd(android_app* app, int32_t cmd) {
       if (S.ren.init()) {
         S.am = app->activity->assetManager;
         S.levelPath = std::string(app->activity->internalDataPath) + "/level.txt";
+        std::string scriptsDir = std::string(app->activity->internalDataPath) + "/scripts";
+        setUserScriptDir(scriptsDir);
+        S.ui.ed.am = S.am;
+        S.ui.ed.dir = scriptsDir;
         if (!S.loaded) {  // only once, so unsaved edits survive leaving the app
           loadScene(S.am, "game.txt", S.scene);
           loadLevel(S.am, S.levelPath, S.scene);  // your saved editor level wins
+          reloadZyo(S.am);                        // built-in scripts, your edited copies, and your new ones
           S.cam.x = S.scene.player.spawn[0];
           S.cam.y = S.scene.player.spawn[1] + 1.6f;
           S.cam.z = S.scene.player.spawn[2];
@@ -317,6 +339,18 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    if (S.ui.ed.cmd == ED_RUN) {   // RUN in the code editor: load the scripts, then play
+      S.ui.ed.cmd = ED_NONE;
+      reloadZyo(S.am);
+      std::string pe = zyoPeekError();
+      if (!pe.empty()) {
+        S.ui.ed.setError(pe);          // stay in the editor and show which line is wrong
+      } else {
+        S.ui.ed.open = false;
+        if (S.ui.edit) S.ui.edit = false;   // the normal edit -> play step starts the game
+        else startPlay(false);
+      }
+    }
     if (S.ui.toastTime <= 0) {   // ZyoSlash+ mistakes show up on screen with the line number
       std::string ze = zyoTakeError();
       if (!ze.empty()) S.ui.notify(ze.c_str(), 7.f);
@@ -334,7 +368,7 @@ void android_main(android_app* app) {
       if (len > 1) { mx /= len; my /= len; }
     }
 
-    if (!edit) {
+    if (!edit && !S.ui.ed.open) {
       // ---- play: walk, jump, collide ----
       const float speed = S.scene.player.speed;
       float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
@@ -379,22 +413,10 @@ void android_main(android_app* app) {
       S.fcam = playView; S.sel = -1; S.dragAxis = -1;
       S.scene.objs = S.snap;
     }
-    if (!edit && S.wasEdit) {   // PLAY: start fresh at the spawn point
-      S.sel = -1; S.dragAxis = -1;
-      S.cam.x = S.scene.player.spawn[0];
-      S.cam.y = S.scene.player.spawn[1] + 1.6f;
-      S.cam.z = S.scene.player.spawn[2];
-      S.player = Player();
-      S.snap = S.scene.objs;      // scripts will move / hide blocks; we put them back when you edit again
-      scriptStart(S.scene);
-      S.time = 0;
-      std::string m1;
-      zyoStart(S.scene, S.cam, S.player, &m1);
-      if (!m1.empty()) S.ui.notify(m1.c_str());
-    }
+    if (!edit && S.wasEdit) startPlay(true);   // PLAY: start fresh at the spawn point
     S.wasEdit = edit;
 
-    if (edit) {
+    if (edit && !S.ui.ed.open) {
       // ---- free camera: joystick flies, UP / DOWN buttons climb ----
       float cy = cosf(S.fcam.yaw), sy = sinf(S.fcam.yaw), cp = cosf(S.fcam.pitch), sp = sinf(S.fcam.pitch);
       float fx = -sy * cp, fy = sp, fz = -cy * cp, rx = cy, rz = -sy;

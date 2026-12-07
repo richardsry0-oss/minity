@@ -87,6 +87,10 @@ static void text(std::vector<float>& v, float x, float y, const char* s, int fs,
   }
 }
 
+// shared with the code editor
+void uiRect(std::vector<float>& v, float x, float y, float w, float h, const float* c) { rect(v, x, y, w, h, c); }
+void uiText(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c) { text(v, x, y, s, fs, c); }
+
 void UI::init() {
   prog = linkProgram(UI_VS, UI_FS);
   const int GW = 8, GH = 12, N = 96, TW = GW * N;
@@ -129,6 +133,7 @@ int UI::fsFor(int w, int h) {
 }
 
 bool UI::down(int id, float x, float y) {
+  if (ed.open) { ed.down(id, x, y); return true; }   // the code editor takes every touch
   for (Hold& b : hb) {
     float dx = x - b.c[0], dy = y - b.c[1];
     if (b.c[2] > 0 && b.id < 0 && dx * dx + dy * dy <= b.c[2] * b.c[2]) {
@@ -137,7 +142,7 @@ bool UI::down(int id, float x, float y) {
     }
   }
   auto in = [&](const float* r) { return r[2] > 0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
-  bool hit = in(btnR) || in(editBtnR) || (open && in(panR)) || (edit && (in(edR) || in(lpR) || in(rpR)));
+  bool hit = in(btnR) || in(editBtnR) || in(codeBtnR) || (open && in(panR)) || (edit && (in(edR) || in(lpR) || in(rpR)));
   if (!hit || uiId >= 0) return false;
   uiId = id; px = qx = x; py = qy = y;
   pressed = true; held = true;
@@ -145,10 +150,14 @@ bool UI::down(int id, float x, float y) {
 }
 
 void UI::move(int id, float x, float y) {
+  if (ed.open) { ed.move(id, x, y); return; }
   if (id == uiId) { px = x; py = y; }
 }
 
 bool UI::up(int id) {
+  bool editorWasOpen = ed.open;
+  ed.up(id);
+  if (editorWasOpen) return true;
   for (Hold& b : hb)
     if (id == b.id) { b.id = -1; b.held = false; return true; }
   if (id != uiId) return false;
@@ -163,6 +172,7 @@ bool UI::up(int id) {
 }
 
 void UI::cancel() {
+  ed.scrollId = -1; ed.heldId = -1;
   for (Hold& b : hb) { b.id = -1; b.held = false; }
   listMoved = true;
   up(uiId);
@@ -175,6 +185,13 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   bool press = pressed;
   pressed = false;
   v.clear();
+
+  if (ed.open) {   // full-screen script editor
+    ed.draw(v, w, h, fsFor(w, h), 1.f / std::max(fps, 10.f));
+    drawToast(w, h, fps);
+    flush(w, h);
+    return;
+  }
 
   const int n = (int)sc.objs.size();
   if (pickRow >= 0) {                       // explorer row was tapped last frame
@@ -243,6 +260,21 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   rect(v, ex, by, ew, bh, edit ? ON : DARK);
   text(v, ex + pad, by + pad, edit ? "PLAY" : "EDIT", fs, WHITE);
 
+  float cx0 = ex + ew + gap, cwid = 4 * cw + 2 * pad;     // CODE = the script editor
+  codeBtnR[0] = cx0; codeBtnR[1] = by; codeBtnR[2] = cwid; codeBtnR[3] = bh;
+  if (press && hit(cx0, by, cwid, bh)) {
+    ed.open = true;
+    ed.refreshList();
+    if (ed.fileName.empty()) {
+      std::string pick;
+      for (const std::string& f : ed.fileNames) if (f == "Main.zyo") pick = f;
+      if (pick.empty() && !ed.fileNames.empty()) pick = ed.fileNames[0];
+      if (!pick.empty()) ed.openFile(pick); else ed.newScript();
+    }
+  }
+  rect(v, cx0, by, cwid, bh, DARK);
+  text(v, cx0 + pad, by + pad, "CODE", fs, WHITE);
+
   float topEnd = by + bh;
   edR[0] = edR[1] = edR[2] = edR[3] = 0;
   lpR[0] = lpR[1] = lpR[2] = lpR[3] = 0;
@@ -251,11 +283,11 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   if (edit) {
     char sb[48];
     if (pl) snprintf(sb, sizeof sb, "SEL: TEST PLAYER");
-    else if (o) snprintf(sb, sizeof sb, "SEL: %.20s", o->name.c_str());
+    else if (o) snprintf(sb, sizeof sb, "SEL: %.12s", o->name.c_str());
     else snprintf(sb, sizeof sb, "TAP A BLOCK");
     float lw = strlen(sb) * cw + 2 * pad;
-    rect(v, ex + ew + gap, by, lw, bh, DARK);
-    text(v, ex + ew + gap + pad, by + pad, sb, fs, WHITE);
+    rect(v, cx0 + cwid + gap, by, lw, bh, DARK);
+    text(v, cx0 + cwid + gap + pad, by + pad, sb, fs, WHITE);
 
     // editor toolbar (wraps onto more rows on narrow screens)
     struct Tb { const char* l; int c; };
@@ -494,6 +526,14 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     if (press && hit(x0, cy, rw, rh)) { s = def; dirty = true; }
   }
 
+  drawToast(w, h, fps);
+  flush(w, h);
+}
+
+void UI::drawToast(int w, int h, float fps) {
+  const int fs = fsFor(w, h);
+  const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
+  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f};
   // short message (SAVED, ADDED ...)
   if (toastTime > 0) {
     toastTime -= 1.f / std::max(fps, 10.f);
@@ -519,6 +559,9 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
       text(v, (w - tw) / 2 + 2 * pad, h * 0.12f + pad + i * (ch + gap), lines[i].c_str(), fs, WHITE);
   }
 
+}
+
+void UI::flush(int w, int h) {
   // draw
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, w, h);

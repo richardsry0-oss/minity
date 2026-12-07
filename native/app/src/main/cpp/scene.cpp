@@ -1,6 +1,8 @@
 #include "engine.h"
 #include <android/asset_manager.h>
+#include <algorithm>
 #include <cstdio>
+#include <dirent.h>
 #include <cstdlib>
 #include <sstream>
 using namespace std;
@@ -26,6 +28,23 @@ void parseColor(const string& s, float* c) {
 
 static bool runScript(AAssetManager* am, const string& file, Scene& sc, int depth);
 
+static string g_userDir;              // scripts you wrote in the in-app editor
+static vector<string> g_zyoNames;     // .zyo files that game.txt loads, in order
+
+void setUserScriptDir(const string& dir) { g_userDir = dir; }
+
+static bool readUserFile(const string& name, string& out) {
+  if (g_userDir.empty()) return false;
+  FILE* f = fopen((g_userDir + "/" + name).c_str(), "rb");
+  if (!f) return false;
+  char buf[2048];
+  size_t n;
+  out.clear();
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+  fclose(f);
+  return true;
+}
+
 static bool readAsset(AAssetManager* am, const string& file, string& out) {
   AAsset* a = AAssetManager_open(am, file.c_str(), AASSET_MODE_BUFFER);
   if (!a) return false;
@@ -48,8 +67,9 @@ static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) 
     if (p[0] == "load" && p.size() >= 2) {
       if (p[1].size() > 4 && p[1].compare(p[1].size() - 4, 4, ".zyo") == 0) {   // a ZyoSlash+ script
         string t;
-        if (readAsset(am, p[1], t)) zyoAdd(p[1], t);
-        else zyoFail(p[1], "file not found in assets");
+        g_zyoNames.push_back(p[1]);
+        if (readUserFile(p[1], t) || readAsset(am, p[1], t)) zyoAdd(p[1], t);   // your edited copy wins
+        else zyoFail(p[1], "file not found");
       } else {
         runScript(am, p[1], sc, depth + 1);
       }
@@ -101,6 +121,7 @@ bool loadScene(AAssetManager* am, const char* file, Scene& sc) {
   sc.objs.clear();
   sc.rules.clear();
   zyoClear();
+  g_zyoNames.clear();
   sc.player = PlayerCfg();
   return runScript(am, file, sc, 0);
 }
@@ -118,4 +139,30 @@ bool loadLevel(AAssetManager* am, const std::string& path, Scene& sc) {
   if (txt.find("# minity v2") != string::npos) sc.rules.clear();  // new-style level carries its own scripts
   runText(am, txt, sc, 1);
   return true;
+}
+
+// (Re)load every ZyoSlash+ script: the ones game.txt loads, then any new ones you made in the editor
+void reloadZyo(AAssetManager* am) {
+  zyoClear();
+  for (const string& n : g_zyoNames) {
+    string t;
+    if (readUserFile(n, t) || readAsset(am, n, t)) zyoAdd(n, t);
+    else zyoFail(n, "file not found");
+  }
+  if (g_userDir.empty()) return;
+  DIR* d = opendir(g_userDir.c_str());
+  if (!d) return;
+  vector<string> extra;
+  while (dirent* e = readdir(d)) {
+    string nm = e->d_name;
+    if (nm.size() > 4 && nm.compare(nm.size() - 4, 4, ".zyo") == 0 &&
+        find(g_zyoNames.begin(), g_zyoNames.end(), nm) == g_zyoNames.end())
+      extra.push_back(nm);
+  }
+  closedir(d);
+  sort(extra.begin(), extra.end());
+  for (const string& nm : extra) {
+    string t;
+    if (readUserFile(nm, t)) zyoAdd(nm, t);
+  }
 }

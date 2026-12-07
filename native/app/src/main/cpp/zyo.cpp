@@ -858,6 +858,8 @@ void zyoTouched(Scene& sc, Camera& cam, Player& pl, int objIdx, std::string* msg
   C.hit = -1;
 }
 
+std::string zyoPeekError() { return g_errors.empty() ? "" : g_errors.front(); }
+
 std::string zyoTakeError() {
   if (g_errors.empty()) return "";
   std::string e = g_errors.front();
