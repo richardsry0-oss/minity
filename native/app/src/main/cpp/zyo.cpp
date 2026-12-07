@@ -158,6 +158,7 @@ struct Stmt {
 struct ZScript {
   std::string file;
   bool isTable = false, dead = false;
+  int kind = 0;                      // 0 plain script, 1 ServerScript, 2 ClientScript
   std::vector<SP> top;
   std::map<std::string, std::vector<SP>> funcs;   // lowercase name -> body
   std::map<std::string, Value> vars;
@@ -377,9 +378,11 @@ struct Parser {
 
   void program(ZScript& z) {
     skipNL();
-    if (cur().k == Tok::ID && lower(cur().s) == "controltablescript" && t[p + 1].k != Tok::SYM) {
-      z.isTable = true;     // this file only holds shared data
-      p++;
+    if (cur().k == Tok::ID && (t[p + 1].k == Tok::NL || t[p + 1].k == Tok::END)) {   // first line says what kind of script this is
+      std::string w = lower(cur().s);
+      if (w == "controltablescript") { z.isTable = true; p++; }      // only holds shared data
+      else if (w == "serverscript") { z.kind = 1; p++; }             // the world and its rules
+      else if (w == "clientscript") { z.kind = 2; p++; }             // what the player sees and does
     }
     for (;;) {
       skipNL();
@@ -409,7 +412,12 @@ struct Ctx {
   std::string* msg = nullptr;
   double time = 0, dt = 0;
   int hit = -1;
+  int hover = -1;                 // block under the finger / mouse pointer
+  Value evName, evValue;          // the event being delivered (OnServerEvent / OnClientEvent)
 };
+
+struct PendingEvent { bool toServer; std::string name; Value value; };
+static std::vector<PendingEvent> g_events;
 
 static std::vector<ZScript> g_scripts;
 static std::map<std::string, Value> g_table;      // the ControlTablescript
@@ -573,6 +581,10 @@ static bool lookupVar(Env& env, const std::string& name, Value& out) {
   if (name == "DeltaTime") { out = vNum(C.dt); return true; }
   if (name == "PI") { out = vNum(3.14159265358979); return true; }
   if (name == "Hit") { out = C.hit >= 0 ? vObj(C.hit) : Value(); return true; }
+  if (name == "Hover") { out = C.hover >= 0 ? vObj(C.hover) : Value(); return true; }
+  if (name == "LocalPlayer") { out = vKind(Value::PLAYER); return true; }
+  if (name == "EventName") { out = C.evName; return true; }
+  if (name == "EventValue") { out = C.evValue; return true; }
   return false;
 }
 
@@ -642,6 +654,15 @@ static Value callNamed(const std::string& nameRaw, const std::vector<Value>& a, 
   if (it != env.z->funcs.end()) { runFunc(*env.z, it->second); return Value(); }   // your own GameGetFunction
   auto num = [&](size_t i) { if (i >= a.size()) throw ZErr{line, nameRaw + " needs more values"}; return needNum(a[i], line, nameRaw.c_str()); };
   if (name == "print" || name == "message") { say(a); return Value(); }
+  if (name == "fireserver" || name == "fireclient") {   // ClientScript <-> ServerScript messages
+    if (a.empty()) throw ZErr{line, nameRaw + " needs an event name, like " + nameRaw + "(\"Paint\", Hit.Name)"};
+    PendingEvent ev;
+    ev.toServer = (name == "fireserver");
+    ev.name = toStr(a[0]);
+    if (a.size() > 1) ev.value = a[1];
+    g_events.push_back(ev);
+    return Value();
+  }
   if (name == "random") { double lo = a.size() >= 2 ? num(0) : 0, hi = a.size() >= 2 ? num(1) : (a.empty() ? 1 : num(0)); return vNum(lo + (hi - lo) * rnd()); }
   if (name == "randomint") { int lo = (int)num(0), hi = (int)num(1); if (hi < lo) std::swap(lo, hi); return vNum(lo + (int)(rnd() * (hi - lo + 1 - 1e-9))); }
   if (name == "sin") return vNum(sin(num(0) * 3.14159265358979 / 180));   // degrees
@@ -794,6 +815,39 @@ static void setCtx(Scene& sc, Camera& cam, Player& pl, std::string* msg, double 
   C.sc = &sc; C.cam = &cam; C.pl = &pl; C.msg = msg; C.time = time; C.dt = dt;
 }
 
+// deliver FireServer / FireClient messages after the running function has finished
+static void drainEvents() {
+  int guard = 0;
+  while (!g_events.empty() && guard++ < 100) {
+    PendingEvent ev = g_events.front();
+    g_events.erase(g_events.begin());
+    C.evName = vStr(ev.name);
+    C.evValue = ev.value;
+    const char* fn = ev.toServer ? "onserverevent" : "onclientevent";
+    for (ZScript& z : g_scripts) {
+      bool right = ev.toServer ? (z.kind == 0 || z.kind == 1) : (z.kind == 0 || z.kind == 2);
+      auto it = z.funcs.find(fn);
+      if (z.dead || z.isTable || !right || it == z.funcs.end()) continue;
+      guarded(z, [&] { runFunc(z, it->second); });
+    }
+  }
+  g_events.clear();
+  C.evName = Value();
+  C.evValue = Value();
+}
+
+// run one named GameGetFunction in every script that has it, with Hit = the block involved
+static void dispatch(const char* fn, int hit) {
+  C.hit = hit;
+  for (ZScript& z : g_scripts) {
+    auto it = z.funcs.find(fn);
+    if (z.dead || z.isTable || it == z.funcs.end()) continue;
+    guarded(z, [&] { runFunc(z, it->second); });
+  }
+  C.hit = -1;
+  drainEvents();
+}
+
 }  // namespace
 
 // ------------------------------------------------------------ public API
@@ -835,6 +889,7 @@ void zyoStart(Scene& sc, Camera& cam, Player& pl, std::string* msg) {
     if (z.dead || z.isTable || it == z.funcs.end()) continue;
     guarded(z, [&] { runFunc(z, it->second); });
   }
+  drainEvents();
 }
 
 void zyoLoop(Scene& sc, Camera& cam, Player& pl, float time, float dt, std::string* msg) {
@@ -845,18 +900,21 @@ void zyoLoop(Scene& sc, Camera& cam, Player& pl, float time, float dt, std::stri
     if (z.dead || z.isTable || it == z.funcs.end()) continue;
     guarded(z, [&] { runFunc(z, it->second); });
   }
+  drainEvents();
 }
 
 void zyoTouched(Scene& sc, Camera& cam, Player& pl, int objIdx, std::string* msg) {
   setCtx(sc, cam, pl, msg, C.time, C.dt);
-  C.hit = objIdx;
-  for (ZScript& z : g_scripts) {
-    auto it = z.funcs.find("touched");
-    if (z.dead || z.isTable || it == z.funcs.end()) continue;
-    guarded(z, [&] { runFunc(z, it->second); });
-  }
-  C.hit = -1;
+  dispatch("touched", objIdx);
 }
+
+// Clicked / Hover / LeftMouseClicked ...  (fn is the lowercase function name)
+void zyoInput(Scene& sc, Camera& cam, Player& pl, const char* fn, int objIdx, std::string* msg) {
+  setCtx(sc, cam, pl, msg, C.time, C.dt);
+  dispatch(fn, objIdx);
+}
+
+void zyoSetHover(int idx) { C.hover = idx; }
 
 std::string zyoPeekError() { return g_errors.empty() ? "" : g_errors.front(); }
 

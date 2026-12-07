@@ -2,6 +2,8 @@ load PlayerScript.txt
 load Scripts.txt
 load Data.zyo
 load Main.zyo
+load Client.zyo
+load Server.zyo
 
 sun 25 150
 make box cube

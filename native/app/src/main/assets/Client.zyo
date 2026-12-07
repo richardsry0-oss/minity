@@ -1,0 +1,39 @@
+ClientScript
+-- Client = what the player does: finger on mobile, mouse on PC / laptop.
+Call SavedColor = nil
+
+GameGetFunction:Hover                -- finger held on a block (mobile)
+    If SavedColor == nil Then
+        SavedColor = Hover.Color
+    End
+    Hover.Color = "yellow"
+End
+
+GameGetFunction:HoverEnd             -- finger left the block
+    Hit.Color = SavedColor
+    SavedColor = nil
+End
+
+GameGetFunction:MouseHover           -- mouse pointer is on a block (PC)
+    If SavedColor == nil Then
+        SavedColor = Hover.Color
+    End
+    Hover.Color = "yellow"
+End
+
+GameGetFunction:MouseHoverEnd
+    Hit.Color = SavedColor
+    SavedColor = nil
+End
+
+GameGetFunction:Clicked              -- quick finger tap (mobile)
+    CallFunction FireServer("Spin", Hit.Name)
+End
+
+GameGetFunction:LeftMouseClicked     -- PC
+    CallFunction FireServer("Spin", Hit.Name)
+End
+
+GameGetFunction:RightMouseClicked    -- PC: right click removes the block
+    Hit:Destroy()
+End

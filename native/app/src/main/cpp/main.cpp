@@ -12,7 +12,9 @@
 #define EGL_OPENGL_ES3_BIT 0x40
 #endif
 
-struct Touch { int id = -1; float sx = 0, sy = 0, x = 0, y = 0; long long ms = 0; };
+struct Touch { int id = -1; float sx = 0, sy = 0, x = 0, y = 0; long long ms = 0; bool mouse = false; };
+enum { EV_CLICK, EV_LEFT, EV_RIGHT };
+struct InEv { int type; float x, y; };
 
 static long long nowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -38,6 +40,11 @@ struct State {
   std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
   float time = 0;
   float face = 0, fps = 60;
+  Camera lastView;                 // what the player saw last frame (for clicking on blocks)
+  std::vector<InEv> evs;           // taps and mouse clicks waiting to be handled
+  bool mouseOn = false;
+  float mouseX = 0, mouseY = 0;
+  int prevMouseHover = -1, prevFingerHover = -1;
   Touch mt, lt;  // move (left half) and look / drag (right half)
   // editor
   int sel = -1, dragAxis = -1, colorIdx = 0;
@@ -163,6 +170,9 @@ static void startPlay(bool fromEdit) {
   reloadZyo(S.am);                          // picks up anything you saved in the code editor
   scriptStart(S.scene);
   S.time = 0;
+  S.prevMouseHover = S.prevFingerHover = -1;
+  S.evs.clear();
+  zyoSetHover(-1);
   std::string m;
   zyoStart(S.scene, S.cam, S.player, &m);
   if (!m.empty()) S.ui.notify(m.c_str());
@@ -264,11 +274,26 @@ static int32_t onInput(android_app*, AInputEvent* e) {
   int act = a & AMOTION_EVENT_ACTION_MASK;
   int idx = (a & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
 
+  // a real mouse: remember where the pointer is (that is what MouseHover uses)
+  const bool isMouse = (AInputEvent_getSource(e) & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE;
+  if (isMouse) {
+    S.mouseX = AMotionEvent_getX(e, 0);
+    S.mouseY = AMotionEvent_getY(e, 0);
+    if (act == AMOTION_EVENT_ACTION_HOVER_EXIT) { S.mouseOn = false; return 1; }
+    S.mouseOn = true;
+    if (act == AMOTION_EVENT_ACTION_HOVER_MOVE || act == AMOTION_EVENT_ACTION_HOVER_ENTER) return 1;
+  }
+
   if (act == AMOTION_EVENT_ACTION_DOWN || act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
     int id = AMotionEvent_getPointerId(e, idx);
     float x = AMotionEvent_getX(e, idx), y = AMotionEvent_getY(e, idx);
     if (S.ui.down(id, x, y)) return 1;  // touch landed on the UI
-    Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y; t.ms = nowMs();
+    if (isMouse && !S.ui.edit && !S.ui.ed.open) {   // mouse buttons: left / right click on a block
+      bool right = (AMotionEvent_getButtonState(e) & AMOTION_EVENT_BUTTON_SECONDARY) != 0;
+      S.evs.push_back({right ? EV_RIGHT : EV_LEFT, x, y});
+      if (right) return 1;                          // a right click does not start moving or looking
+    }
+    Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y; t.ms = nowMs(); t.mouse = isMouse;
     if (x < S.w / 2.f && S.mt.id < 0) S.mt = t;
     else if (S.lt.id < 0) {
       S.lt = t;
@@ -306,6 +331,10 @@ static int32_t onInput(android_app*, AInputEvent* e) {
       bool tap = S.ui.edit && S.dragAxis < 0 &&
                  hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f && nowMs() - S.lt.ms < 350;
       if (tap) S.sel = pickObject(S.scene, makeRay(S.fcam, S.w, S.h, S.lt.x, S.lt.y));
+      // playing: a quick finger tap on a block is a Clicked
+      bool tapPlay = !S.ui.edit && !S.ui.ed.open && !S.lt.mouse && S.dragAxis < 0 &&
+                     hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f && nowMs() - S.lt.ms < 350;
+      if (tapPlay) S.evs.push_back({EV_CLICK, S.lt.x, S.lt.y});
       S.dragAxis = -1;
       S.lt.id = -1;
     }
@@ -375,6 +404,31 @@ void android_main(android_app* app) {
       float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
       S.time += dt;
       std::string msg;
+
+      // ---- clicks and hover (finger or mouse) ----
+      auto pickAt = [&](float x, float y) { return pickObject(S.scene, makeRay(S.lastView, S.w, S.h, x, y)); };
+      int mh = S.mouseOn ? pickAt(S.mouseX, S.mouseY) : -1;     // mouse pointer is on this block
+      int fh = -1;                                              // finger is held (not dragging) on this block
+      if (S.lt.id >= 0 && !S.lt.mouse && hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f)
+        fh = pickAt(S.lt.x, S.lt.y);
+      zyoSetHover(mh >= 0 ? mh : fh);                           // the Hover variable
+      for (const InEv& ev : S.evs) {
+        int hit = pickAt(ev.x, ev.y);
+        if (hit >= 0)
+          zyoInput(S.scene, S.cam, S.player, ev.type == EV_LEFT ? "leftmouseclicked" : ev.type == EV_RIGHT ? "rightmouseclicked" : "clicked", hit, &msg);
+      }
+      S.evs.clear();
+      if (mh != S.prevMouseHover) {
+        if (S.prevMouseHover >= 0) zyoInput(S.scene, S.cam, S.player, "mousehoverend", S.prevMouseHover, &msg);
+        S.prevMouseHover = mh;
+      }
+      if (mh >= 0) zyoInput(S.scene, S.cam, S.player, "mousehover", mh, &msg);
+      if (fh != S.prevFingerHover) {
+        if (S.prevFingerHover >= 0) zyoInput(S.scene, S.cam, S.player, "hoverend", S.prevFingerHover, &msg);
+        S.prevFingerHover = fh;
+      }
+      if (fh >= 0) zyoInput(S.scene, S.cam, S.player, "hover", fh, &msg);
+
       scriptMove(S.scene, S.cam, S.time, dt);   // spinners, bobbers, moving platforms
       zyoLoop(S.scene, S.cam, S.player, S.time, dt, &msg);   // ZyoSlash+ GameGetFunction:Loop
       stepPlayer(S.cam, S.player, S.scene, dx, dz, dt, S.ui.hb[0].held, S.scene.player.jump);
@@ -386,6 +440,10 @@ void android_main(android_app* app) {
         while (diff < -PI) diff += 2 * PI;
         S.face += diff * std::min(1.f, 12.f * dt);
       }
+    } else {   // not playing: nothing is hovered or clicked
+      S.prevMouseHover = S.prevFingerHover = -1;
+      S.evs.clear();
+      zyoSetHover(-1);
     }
 
     PlayerPose pose;
@@ -441,6 +499,7 @@ void android_main(android_app* app) {
       gz.active = S.dragAxis;
     }
 
+    S.lastView = playView;
     S.ren.draw(S.scene, edit ? S.fcam : playView, S.w, S.h, S.set, pose, gz);
 
     StickView sv;

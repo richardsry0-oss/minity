@@ -85,6 +85,8 @@ void zyoStart(Scene& sc, Camera& cam, Player& pl, std::string* msg);
 void zyoLoop(Scene& sc, Camera& cam, Player& pl, float time, float dt, std::string* msg);
 void zyoTouched(Scene& sc, Camera& cam, Player& pl, int objIdx, std::string* msg);
 std::string zyoTakeError();
+void zyoInput(Scene& sc, Camera& cam, Player& pl, const char* fn, int objIdx, std::string* msg);
+void zyoSetHover(int idx);
 
 // scene.cpp
 void parseColor(const std::string& s, float* c);

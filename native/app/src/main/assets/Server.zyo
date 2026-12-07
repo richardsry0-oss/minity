@@ -1,0 +1,11 @@
+ServerScript
+-- Server = the world and its rules. It listens for messages from the ClientScript.
+GameGetFunction:OnServerEvent
+    If EventName == "Spin" Then
+        Call B = World:GameFindChild(EventValue)
+        If B ~= nil Then
+            B.Rotation = B.Rotation + 45
+            Print("Spun " .. B.Name)
+        End
+    End
+End

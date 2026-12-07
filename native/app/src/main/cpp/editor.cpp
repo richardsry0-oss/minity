@@ -38,6 +38,7 @@ int pickObject(const Scene& sc, const Ray& r) {
   float bestT = 1e9f;
   for (size_t i = 0; i < sc.objs.size(); i++) {
     const Obj& o = sc.objs[i];
+    if (!o.active()) continue;
     float mn[3] = {o.pos[0] - o.scl[0] / 2, o.pos[1], o.pos[2] - o.scl[2] / 2};
     float mx[3] = {o.pos[0] + o.scl[0] / 2, o.pos[1] + o.scl[1], o.pos[2] + o.scl[2] / 2};
     float t0 = 0, t1 = 1e9f;

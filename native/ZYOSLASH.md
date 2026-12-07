@@ -51,6 +51,38 @@ writes that table with:
     Print(GetTable.Greeting)
     GetTable.Score = 5
 
+## Script types (first line of the file)
+    ServerScript     -- the world and its rules (blocks, score, who wins)
+    ClientScript     -- what the player does (clicks, hover, what they see)
+    ControlTablescript  -- only holds shared data
+A file with no first line works like both. The two talk with messages:
+
+    -- ClientScript
+    GameGetFunction:Clicked
+        CallFunction FireServer("Paint", Hit.Name)
+    End
+    -- ServerScript
+    GameGetFunction:OnServerEvent        -- EventName and EventValue are ready
+        If EventName == "Paint" Then
+            World:GameFindChild(EventValue).Color = "red"
+        End
+    End
+`FireClient("Name", value)` goes the other way and runs `GameGetFunction:OnClientEvent`.
+
+## Clicking and hovering (play mode)
+Mobile (finger):
+    GameGetFunction:Clicked          -- quick tap on a block
+    GameGetFunction:Hover            -- finger held on a block (every frame)
+    GameGetFunction:HoverEnd         -- finger left it
+PC / laptop (mouse):
+    GameGetFunction:LeftMouseClicked
+    GameGetFunction:RightMouseClicked
+    GameGetFunction:MouseHover       -- pointer on a block (every frame)
+    GameGetFunction:MouseHoverEnd
+`Hit` is the block that was clicked (or the one the pointer just left).
+`Hover` is the block under the finger or pointer right now (nil if none), anywhere:
+    Hover.Color = "yellow"           -- works for finger and mouse
+
 ## Logic
     If Health <= 0 Then ... ElseIf ... Then ... Else ... End
     Repeat 5 ... End

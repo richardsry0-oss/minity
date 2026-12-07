@@ -31,10 +31,11 @@ enum { C_TXT = 0, C_KEY, C_STR, C_COM, C_NUM, C_BUILT };
 static void highlight(const std::string& s, std::vector<unsigned char>& cls) {
   static const char* KEY[] = {"call", "callfunction", "gamegetfunction", "if", "then", "else", "elseif", "end",
                               "repeat", "return", "and", "or", "not", "true", "false", "nil", "createobject",
-                              "controltablescript"};
+                              "controltablescript", "serverscript", "clientscript"};
   static const char* BUILT[] = {"player", "world", "hit", "time", "deltatime", "pi", "print", "message", "random",
                                 "randomint", "sin", "cos", "abs", "floor", "ceil", "round", "sqrt", "min", "max",
-                                "clamp", "tostring", "tonumber", "distance", "gettable"};
+                                "clamp", "tostring", "tonumber", "distance", "gettable", "hover", "fireserver", "fireclient",
+                                "eventname", "eventvalue", "localplayer"};
   cls.assign(s.size(), C_TXT);
   size_t i = 0, n = s.size();
   while (i < n) {
