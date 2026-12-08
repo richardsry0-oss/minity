@@ -135,7 +135,7 @@ void uiRect(std::vector<float>& v, float x, float y, float w, float h, const flo
 void uiText(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c);
 
 // codeedit.cpp: in-app ZyoSlash+ editor
-enum { K_CHAR, K_SHIFT, K_BACK, K_ENTER, K_LEFT, K_RIGHT, K_SYM, K_SNIP, K_SAVE, K_RUN, K_CLOSE, K_FILES, K_OPEN, K_DEL, K_NEW };
+enum { K_CHAR, K_SHIFT, K_BACK, K_ENTER, K_LEFT, K_RIGHT, K_SYM, K_SNIP, K_SAVE, K_RUN, K_CLOSE, K_FILES, K_OPEN, K_DEL, K_NEW, K_ADD, K_ADD_SERVER, K_ADD_CLIENT, K_ADD_TABLE, K_KB };
 enum { ED_NONE = 0, ED_RUN = 1 };
 
 struct CKey {
@@ -148,6 +148,9 @@ struct CKey {
 
 struct CodeEditor {
   bool open = false, showFiles = false, dirty = false, shift = false, symbols = false, follow = true;
+  bool phoneKb = true;      // use the phone's own keyboard (false = Minity's built-in one)
+  bool showAdd = false;     // the "+" menu (insert a ServerScript / ClientScript / ControlTablescript)
+  int kbReq = 0;            // 1 = show the phone keyboard, 2 = hide it (main.cpp does it)
   AAssetManager* am = nullptr;
   std::string dir;                       // folder for your scripts (inside the app's storage)
   std::string fileName, status;
@@ -156,6 +159,7 @@ struct CodeEditor {
   float scrollY = 0;
   std::vector<std::string> fileNames;
   std::vector<char> fileUser;
+  std::vector<std::string> fileKind;     // SERVER / CLIENT / TABLE / SCRIPT
   // layout / touch (rebuilt every frame)
   std::vector<CKey> keys;
   float tx = 0, ty = 0, tw = 0, th = 0, lineH = 20, charW = 16, gutter = 64, blink = 0;
@@ -168,7 +172,12 @@ struct CodeEditor {
   void refreshList();
   void openFile(const std::string& name);
   void save();
-  void newScript();
+  void newScript(int kind = 0);   // 0 ServerScript, 1 ClientScript, 2 ControlTablescript
+  void loadConfig();
+  void saveConfig();
+  void opened();
+  void moveV(int d);
+  void delForward();
   void deleteUser(const std::string& name);
   void setError(const std::string& e);
   void typeStr(const std::string& s);

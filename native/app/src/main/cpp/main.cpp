@@ -35,6 +35,7 @@ struct State {
   Player player;
   Settings set, def;
   AAssetManager* am = nullptr;
+  android_app* app = nullptr;
   std::string levelPath;
   bool loaded = false, wasEdit = false;
   std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
@@ -268,7 +269,59 @@ static void onCmd(android_app* app, int32_t cmd) {
 
 static Camera& lookCam() { return S.ui.edit ? S.fcam : S.cam; }
 
-static int32_t onInput(android_app*, AInputEvent* e) {
+// The NDK can't tell us which character a key makes, so ask Android's own KeyEvent class
+static int unicodeFromKey(android_app* app, int action, int code, int meta) {
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) vm->AttachCurrentThread(&env, nullptr);
+  if (!env) return 0;
+  int u = 0;
+  jclass kc = env->FindClass("android/view/KeyEvent");
+  if (kc) {
+    jmethodID ctor = env->GetMethodID(kc, "<init>", "(II)V");
+    jmethodID gu = env->GetMethodID(kc, "getUnicodeChar", "(I)I");
+    if (ctor && gu) {
+      jobject ev = env->NewObject(kc, ctor, action, code);
+      if (ev) { u = env->CallIntMethod(ev, gu, meta); env->DeleteLocalRef(ev); }
+    }
+    env->DeleteLocalRef(kc);
+  }
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return u;
+}
+
+// keys from your phone's keyboard (or a bluetooth keyboard) go into the code editor
+static int32_t onKey(android_app* app, AInputEvent* e) {
+  if (!S.ui.ed.open) return 0;                 // the game itself does not use the keyboard
+  CodeEditor& ed = S.ui.ed;
+  int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e), meta = AKeyEvent_getMetaState(e);
+  if (code == AKEYCODE_BACK) {                 // Back closes the editor instead of quitting the app
+    if (action == AKEY_EVENT_ACTION_UP) { CKey k; k.type = K_CLOSE; ed.press(k); }
+    return 1;
+  }
+  if (action != AKEY_EVENT_ACTION_DOWN) return 1;   // a held key repeats as more DOWN events
+  if ((meta & AMETA_CTRL_ON) && code == AKEYCODE_S) { CKey k; k.type = K_SAVE; ed.press(k); return 1; }
+  if ((meta & AMETA_CTRL_ON) && code == AKEYCODE_R) { CKey k; k.type = K_RUN; ed.press(k); return 1; }
+  switch (code) {
+    case AKEYCODE_DEL: ed.backspace(); return 1;
+    case AKEYCODE_FORWARD_DEL: ed.delForward(); return 1;
+    case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: ed.enter(); return 1;
+    case AKEYCODE_DPAD_LEFT: ed.moveH(-1); return 1;
+    case AKEYCODE_DPAD_RIGHT: ed.moveH(1); return 1;
+    case AKEYCODE_DPAD_UP: ed.moveV(-1); return 1;
+    case AKEYCODE_DPAD_DOWN: ed.moveV(1); return 1;
+    case AKEYCODE_TAB: ed.typeStr("    "); return 1;
+    case AKEYCODE_MOVE_HOME: ed.cc = 0; ed.follow = true; return 1;
+    case AKEYCODE_MOVE_END: ed.cc = (int)ed.lines[ed.cl].size(); ed.follow = true; return 1;
+    default: break;
+  }
+  int u = unicodeFromKey(app, action, code, meta);
+  if (u >= 32 && u < 127) { ed.typeStr(std::string(1, (char)u)); return 1; }
+  return 0;                                    // volume keys etc. stay with Android
+}
+
+static int32_t onInput(android_app* app, AInputEvent* e) {
+  if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) return onKey(app, e);
   if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
   int32_t a = AMotionEvent_getAction(e);
   int act = a & AMOTION_EVENT_ACTION_MASK;
@@ -343,6 +396,7 @@ static int32_t onInput(android_app*, AInputEvent* e) {
 }
 
 void android_main(android_app* app) {
+  S.app = app;
   app->onAppCmd = onCmd;
   app->onInputEvent = onInput;
   auto last = std::chrono::steady_clock::now();
@@ -368,6 +422,11 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    if (S.ui.ed.kbReq) {   // show / hide the phone's own keyboard for the code editor
+      if (S.ui.ed.kbReq == 1) ANativeActivity_showSoftInput(S.app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
+      else ANativeActivity_hideSoftInput(S.app->activity, 0);
+      S.ui.ed.kbReq = 0;
+    }
     if (S.ui.ed.cmd == ED_RUN) {   // RUN in the code editor: load the scripts, then play
       S.ui.ed.cmd = ED_NONE;
       reloadZyo(S.am);

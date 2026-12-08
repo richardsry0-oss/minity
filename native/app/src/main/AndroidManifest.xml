@@ -5,8 +5,9 @@
     <activity
         android:name="android.app.NativeActivity"
         android:exported="true"
-        android:configChanges="orientation|keyboardHidden|screenSize|screenLayout"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|keyboard"
+        android:windowSoftInputMode="adjustResize"
+        android:theme="@android:style/Theme.NoTitleBar">
       <meta-data android:name="android.app.lib_name" android:value="minity" />
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />

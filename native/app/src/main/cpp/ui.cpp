@@ -264,7 +264,9 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   codeBtnR[0] = cx0; codeBtnR[1] = by; codeBtnR[2] = cwid; codeBtnR[3] = bh;
   if (press && hit(cx0, by, cwid, bh)) {
     ed.open = true;
+    ed.loadConfig();
     ed.refreshList();
+    ed.opened();            // brings up the phone keyboard if that is your setting
     if (ed.fileName.empty()) {
       std::string pick;
       for (const std::string& f : ed.fileNames) if (f == "Main.zyo") pick = f;

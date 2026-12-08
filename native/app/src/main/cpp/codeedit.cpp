@@ -71,6 +71,28 @@ static void highlight(const std::string& s, std::vector<unsigned char>& cls) {
   }
 }
 
+// what kind of script is this? (its first real line says)
+static std::string kindOfText(const std::string& txt) {
+  size_t i = 0;
+  while (i < txt.size()) {
+    size_t e = txt.find('\n', i);
+    if (e == std::string::npos) e = txt.size();
+    std::string line = txt.substr(i, e - i);
+    i = e + 1;
+    size_t a = line.find_first_not_of(" \t\r");
+    if (a == std::string::npos) continue;
+    line = line.substr(a);
+    if (line.compare(0, 2, "--") == 0) continue;
+    size_t b = line.find_first_of(" \t\r");
+    std::string w = lowerS(line.substr(0, b));
+    if (w == "serverscript") return "SERVER";
+    if (w == "clientscript") return "CLIENT";
+    if (w == "controltablescript") return "TABLE";
+    return "SCRIPT";
+  }
+  return "SCRIPT";
+}
+
 // ---------- files ----------
 void CodeEditor::refreshList() {
   fileNames.clear();
@@ -106,6 +128,36 @@ void CodeEditor::refreshList() {
   for (size_t i : ord) { n2.push_back(fileNames[i]); u2.push_back(fileUser[i]); }
   fileNames = n2;
   fileUser = u2;
+  fileKind.clear();
+  for (size_t i = 0; i < fileNames.size(); i++) {
+    std::string txt;
+    bool ok = !dir.empty() && readFile(dir + "/" + fileNames[i], txt);
+    if (!ok && am) {
+      AAsset* a = AAssetManager_open(am, fileNames[i].c_str(), AASSET_MODE_BUFFER);
+      if (a) { txt.assign((const char*)AAsset_getBuffer(a), AAsset_getLength(a)); AAsset_close(a); }
+    }
+    fileKind.push_back(kindOfText(txt));
+  }
+}
+
+// ---------- phone keyboard setting ----------
+void CodeEditor::loadConfig() {
+  std::string t;
+  if (!dir.empty() && readFile(dir + "/kb.cfg", t) && !t.empty()) phoneKb = (t[0] == '1');
+}
+
+void CodeEditor::saveConfig() {
+  if (dir.empty()) return;
+  mkdir(dir.c_str(), 0755);
+  FILE* f = fopen((dir + "/kb.cfg").c_str(), "wb");
+  if (!f) return;
+  fputs(phoneKb ? "1" : "0", f);
+  fclose(f);
+}
+
+void CodeEditor::opened() {          // the editor was just opened
+  showAdd = false;
+  if (phoneKb) kbReq = 1;
 }
 
 void CodeEditor::openFile(const std::string& name) {
@@ -139,19 +191,28 @@ void CodeEditor::save() {
   status = "SAVED " + fileName;
 }
 
-void CodeEditor::newScript() {
+void CodeEditor::newScript(int kind) {
   refreshList();
+  static const char* BASE[3] = {"ServerScript", "ClientScript", "ControlTablescript"};
+  if (kind < 0 || kind > 2) kind = 0;
   int n = 1;
   for (;; n++) {
-    std::string nm = "script" + std::to_string(n) + ".zyo";
+    std::string nm = std::string(BASE[kind]) + std::to_string(n) + ".zyo";
     bool used = false;
     for (const std::string& f : fileNames) if (f == nm) used = true;
     if (!used) break;
   }
-  fileName = "script" + std::to_string(n) + ".zyo";
-  lines = {"-- New ZyoSlash+ script", "GameGetFunction:LoopOne", "    Print(\"Hello from ZyoSlash+\")", "End"};
-  cl = cc = 0; scrollY = 0; colOff = 0; errLine = -1; showFiles = false; follow = true;
+  fileName = std::string(BASE[kind]) + std::to_string(n) + ".zyo";
+  if (kind == 0)
+    lines = {"ServerScript", "-- The world and its rules.", "", "GameGetFunction:LoopOne", "    Print(\"ServerScript started\")", "End",
+             "", "GameGetFunction:OnServerEvent    -- messages from a ClientScript (EventName, EventValue)", "End"};
+  else if (kind == 1)
+    lines = {"ClientScript", "-- What the player does: taps, clicks, hover.", "", "GameGetFunction:Clicked", "    Print(\"You tapped \" .. Hit.Name)", "End"};
+  else
+    lines = {"ControlTablescript", "-- Shared data. Other scripts read it with:  GetTable = ControlTablescript", "Call Example = \"hello\""};
+  cl = cc = 0; scrollY = 0; colOff = 0; errLine = -1; showFiles = false; showAdd = false; follow = true;
   save();
+  status = "ADDED " + fileName;
 }
 
 void CodeEditor::deleteUser(const std::string& name) {
@@ -218,6 +279,20 @@ void CodeEditor::backspace() {
   dirty = true; follow = true; status.clear();
 }
 
+void CodeEditor::moveV(int d) {
+  int nl = std::min((int)lines.size() - 1, std::max(0, cl + d));
+  cl = nl;
+  cc = std::min(cc, (int)lines[cl].size());
+  follow = true;
+}
+
+void CodeEditor::delForward() {
+  if (cc < (int)lines[cl].size()) lines[cl].erase(cc, 1);
+  else if (cl + 1 < (int)lines.size()) { lines[cl] += lines[cl + 1]; lines.erase(lines.begin() + cl + 1); }
+  else return;
+  dirty = true; follow = true; status.clear();
+}
+
 void CodeEditor::moveH(int d) {
   if (d < 0) { if (cc > 0) cc--; else if (cl > 0) { cl--; cc = (int)lines[cl].size(); } }
   else { if (cc < (int)lines[cl].size()) cc++; else if (cl + 1 < (int)lines.size()) { cl++; cc = 0; } }
@@ -242,7 +317,7 @@ void CodeEditor::press(const CKey& k) {
     case K_SNIP: typeStr(k.text); break;
     case K_SAVE: save(); break;
     case K_RUN: save(); cmd = ED_RUN; break;
-    case K_CLOSE: if (dirty) save(); open = false; showFiles = false; break;
+    case K_CLOSE: if (dirty) save(); open = false; showFiles = false; showAdd = false; kbReq = 2; break;
     case K_FILES:
       if (dirty) save();
       refreshList();
@@ -250,14 +325,32 @@ void CodeEditor::press(const CKey& k) {
       break;
     case K_OPEN: if (dirty) save(); if (k.idx >= 0 && k.idx < (int)fileNames.size()) openFile(fileNames[k.idx]); break;
     case K_DEL: if (k.idx >= 0 && k.idx < (int)fileNames.size()) deleteUser(fileNames[k.idx]); break;
-    case K_NEW: if (dirty) save(); newScript(); break;
+    case K_NEW: if (dirty) save(); newScript(0); break;
+    case K_ADD: if (dirty) save(); showAdd = !showAdd; break;                       // the "+" button
+    case K_ADD_SERVER: if (dirty) save(); newScript(0); if (phoneKb) kbReq = 1; break;
+    case K_ADD_CLIENT: if (dirty) save(); newScript(1); if (phoneKb) kbReq = 1; break;
+    case K_ADD_TABLE: if (dirty) save(); newScript(2); if (phoneKb) kbReq = 1; break;
+    case K_KB:
+      phoneKb = !phoneKb;
+      kbReq = phoneKb ? 1 : 2;
+      saveConfig();
+      status = phoneKb ? "PHONE KEYBOARD" : "BUILT-IN KEYBOARD";
+      break;
     default: break;
   }
 }
 
 // ---------- touch ----------
 void CodeEditor::down(int id, float x, float y) {
-  for (const CKey& k : keys)
+  if (showAdd) {   // tapping anywhere that is not a menu item closes the "+" menu
+    bool onMenu = false;
+    for (const CKey& k : keys)
+      if ((k.type == K_ADD || k.type == K_ADD_SERVER || k.type == K_ADD_CLIENT || k.type == K_ADD_TABLE) &&
+          x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h) onMenu = true;
+    if (!onMenu) showAdd = false;
+  }
+  for (size_t ki = keys.size(); ki-- > 0;) {
+    const CKey k = keys[ki];
     if (x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h) {
       press(k);
       if (k.type == K_BACK || k.type == K_LEFT || k.type == K_RIGHT || (k.type == K_CHAR && k.c == ' ')) {
@@ -265,6 +358,7 @@ void CodeEditor::down(int id, float x, float y) {
       }
       return;
     }
+  }
   if (!showFiles && scrollId < 0 && x >= tx && x <= tx + tw && y >= ty && y <= ty + th) {
     scrollId = id; downX = x; downY = y; scrollStart = scrollY; colStart = colOff; moved = false;
   }
@@ -289,6 +383,7 @@ void CodeEditor::up(int id) {
       int col = (int)floorf((downX - tx - gutter) / std::max(1.f, charW) + colOff + 0.5f);
       cl = li;
       cc = std::min((int)lines[cl].size(), std::max(0, col));
+      if (phoneKb) kbReq = 1;      // tapping the text brings the phone keyboard up
     }
     scrollId = -1;
   }
@@ -338,7 +433,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
       x += bw + gap;
     }
   }
-  const float kbH = snRows * (sh + gap) + 4 * (kh + gap);
+  const float kbH = snRows * (sh + gap) + (phoneKb ? 0.f : 4 * (kh + gap));   // phone keyboard: only the shortcut row is ours
   const float kbTop = h - pad - kbH;
   const bool statusLine = !status.empty();
   const float stH = statusLine ? ch + pad : 0;
@@ -377,7 +472,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
       rows = {a, b, c, d};
     }
     const float u = (w - 2 * pad) / 10.f;
-    for (size_t r = 0; r < rows.size(); r++) {
+    for (size_t r = 0; r < rows.size() && !phoneKb; r++) {
       float x2 = pad;
       for (const KI& k : rows[r]) {
         std::string lb = k.label ? k.label : std::string(1, k.c);
@@ -447,13 +542,18 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
   barBtn("X", K_CLOSE, SPEC);
   barBtn("RUN", K_RUN, RUNC);
   barBtn("SAVE", K_SAVE, dirty ? ON : SPEC);
-  float fw = 7 * cw;
+  barBtn("KB", K_KB, phoneKb ? ON : SPEC);                 // blue = your phone's own keyboard
+  float fw = 7 * cw, plw = 3 * cw;
   addKey(pad, pad, fw, barH - pad, K_FILES, 0, "FILES", showFiles ? ON : SPEC);
+  addKey(pad + fw + gap, pad, plw, barH - pad, K_ADD, 0, "+", showAdd ? ON : RUNC);   // insert a new script
   {
-    std::string nm = fileName + (dirty ? " *" : "");
-    int maxc = std::max(4, (int)((rx - (pad + fw + gap + pad)) / cw));
+    std::string head;
+    for (size_t i = 0; i < lines.size() && i < 12; i++) head += lines[i] + "\n";
+    std::string nm = "[" + kindOfText(head) + "] " + fileName + (dirty ? " *" : "");
+    float nx = pad + fw + gap + plw + gap + pad;
+    int maxc = std::max(4, (int)((rx - nx) / cw));
     if ((int)nm.size() > maxc) nm = nm.substr(0, maxc);
-    uiText(v, pad + fw + gap + pad, pad + (barH - pad - ch) / 2, nm.c_str(), fs, WHITE);
+    uiText(v, nx, pad + (barH - pad - ch) / 2, nm.c_str(), fs, WHITE);
   }
 
   if (statusLine) {
@@ -472,8 +572,6 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
     float y = listY;
     uiText(v, pad, y, "YOUR SCRIPTS (built-in ones can be edited too)", fs, DIM);
     y += ch + gap;
-    addKey(pad, y, w - 2 * pad, rowH, K_NEW, 0, "+ NEW SCRIPT", RUNC);
-    y += rowH + gap;
     for (size_t i = 0; i < fileNames.size() && y + rowH <= h - pad; i++) {
       bool user = fileUser[i] != 0;
       bool isBuiltIn = true;   // true when an asset with this name exists (the user copy overrides it)
@@ -481,8 +579,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
       float delW = user ? 8 * cw : 0;
       CKey open; open.x = pad; open.y = y; open.w = w - 2 * pad - (delW > 0 ? delW + gap : 0); open.h = rowH;
       open.type = K_OPEN; open.idx = (int)i; open.c = 0;
-      std::string tag = user ? "  (yours)" : "  (built-in)";
-      open.label = label + tag;
+      open.label = "[" + (i < fileKind.size() ? fileKind[i] : std::string("SCRIPT")) + "] " + label + (user ? "  (yours)" : "");
       const float* col = fileNames[i] == fileName ? ON : KEY;
       open.col[0] = col[0]; open.col[1] = col[1]; open.col[2] = col[2]; open.col[3] = col[3];
       keys.push_back(open);
@@ -495,6 +592,18 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
       }
       (void)isBuiltIn;
       y += rowH + gap;
+    }
+  }
+
+  // ---- the "+" menu: insert a script object ----
+  if (showAdd) {
+    const float mx = pad + fw + gap, mw = (strlen("+ ControlTablescript") + 2) * cw, mh = kh * 0.9f;
+    float my = barH + pad;
+    const float items[3] = {K_ADD_SERVER, K_ADD_CLIENT, K_ADD_TABLE};
+    const char* names[3] = {"+ ServerScript", "+ ClientScript", "+ ControlTablescript"};
+    for (int i = 0; i < 3; i++) {
+      addKey(mx, my, std::min(mw, (float)w - mx - pad), mh, (int)items[i], 0, names[i], RUNC);
+      my += mh + gap;
     }
   }
 

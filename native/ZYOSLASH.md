@@ -95,3 +95,18 @@ Operators: `+ - * / %`  `..` (join text)  `== ~= < > <= >=`  `And Or Not`
 Globals: `Time` `DeltaTime` `PI` `Hit` `World` `Player` `ControlTablescript`
 
 Mistakes show on screen as `ZYO file line N` with what is wrong.
+
+## Writing scripts inside the app
+Tap **CODE** (top left). You get a full-screen editor with colors.
+
+- **Keyboard:** it uses your phone's own keyboard. If yours doesn't show up, tap **KB** (top right) to switch to
+  Minity's built-in keyboard, and tap it again to switch back. A Bluetooth keyboard works too
+  (Ctrl+S saves, Ctrl+R runs, Tab indents). The Back button closes the editor.
+- **+** inserts a new script: **ServerScript**, **ClientScript** or **ControlTablescript**. It makes the file with
+  the right first line and a starter template, and it loads by itself.
+- **FILES** lists every script with its type: [SERVER] [CLIENT] [TABLE] [SCRIPT]. Built-in scripts can be edited
+  too. **DELETE** removes your copy.
+- **SAVE** keeps it on the phone. **RUN** saves, loads every script, and starts the game.
+- A script you edit keeps its name and replaces the built-in one.
+- Tap the text to move the cursor, drag to scroll. The shortcut buttons above the keyboard type long words for you.
+- If a script has a mistake, RUN stays in the editor and highlights the line in red.
