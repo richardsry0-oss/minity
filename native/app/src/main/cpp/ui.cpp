@@ -41,9 +41,10 @@ bool loadSettings(const std::string& path, Settings& s) {
   FILE* f = fopen(path.c_str(), "r");
   if (!f) return false;
   Settings t;
-  int n = fscanf(f, "%d %f %f %f %f", &t.quality, &t.sunElev, &t.sunAz, &t.sunStr, &t.bright);
+  int n = fscanf(f, "%d %f %f %f %f %d %f", &t.quality, &t.sunElev, &t.sunAz, &t.sunStr, &t.bright, &t.hideHud, &t.textScale);
   fclose(f);
-  if (n != 5 || t.quality < 0 || t.quality > 3) return false;
+  if (n < 5 || t.quality < 0 || t.quality > 3) return false;
+  if (t.textScale < 0.7f || t.textScale > 1.6f) t.textScale = 1.f;
   s = t;
   return true;
 }
@@ -51,12 +52,12 @@ bool loadSettings(const std::string& path, Settings& s) {
 void saveSettings(const std::string& path, const Settings& s) {
   FILE* f = fopen(path.c_str(), "w");
   if (!f) return;
-  fprintf(f, "%d %.1f %.1f %.2f %.2f\n", s.quality, s.sunElev, s.sunAz, s.sunStr, s.bright);
+  fprintf(f, "%d %.1f %.1f %.2f %.2f %d %.2f\n", s.quality, s.sunElev, s.sunAz, s.sunStr, s.bright, s.hideHud, s.textScale);
   fclose(f);
 }
 
 // ---- drawing helpers (atlas = 96 cells of 8x12, last cell is solid) ----
-static const float ATLAS_W = 768.f;
+static const float AW = (float)FONT_ATLAS_W, AH = (float)FONT_ATLAS_H;
 
 static void quad(std::vector<float>& v, float x, float y, float w, float h,
                  float u0, float v0, float u1, float v1, const float* c) {
@@ -69,8 +70,8 @@ static void quad(std::vector<float>& v, float x, float y, float w, float h,
 }
 
 static void rect(std::vector<float>& v, float x, float y, float w, float h, const float* c) {
-  float u = (95 * 8 + 4) / ATLAS_W;
-  quad(v, x, y, w, h, u, 0.5f, u, 0.5f, c);
+  float u = (47 * FONT_CELL_W + FONT_CELL_W / 2.f) / AW, vv = (1 * FONT_CELL_H + FONT_CELL_H / 2.f) / AH;   // middle of the solid cell
+  quad(v, x, y, w, h, u, vv, u, vv, c);
 }
 
 // circle: u in [-2,-1] is a marker, the shader draws the round shape
@@ -78,36 +79,31 @@ static void circle(std::vector<float>& v, float cx, float cy, float r, const flo
   quad(v, cx - r, cy - r, 2 * r, 2 * r, -2.f, 0.f, -1.f, 1.f, c);
 }
 
-static void text(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c) {
+static void text(std::vector<float>& v, float x, float y, const char* s, float fs, const float* c) {
   for (; *s; s++, x += 8 * fs) {
     int g = *s - 32;
     if (g < 0 || g > 94) g = 31;  // '?'
     if (g == 0) continue;         // space
-    quad(v, x, y, 8.f * fs, 12.f * fs, (g * 8 + 0.02f) / ATLAS_W, 0, (g * 8 + 7.98f) / ATLAS_W, 1, c);
+    int col = g % FONT_COLS, row = g / FONT_COLS;
+    quad(v, x, y, 8.f * fs, 12.f * fs, (col * FONT_CELL_W + 0.5f) / AW, (row * FONT_CELL_H + 0.5f) / AH,
+         ((col + 1) * FONT_CELL_W - 0.5f) / AW, ((row + 1) * FONT_CELL_H - 0.5f) / AH, c);
   }
 }
 
 // shared with the code editor
 void uiRect(std::vector<float>& v, float x, float y, float w, float h, const float* c) { rect(v, x, y, w, h, c); }
-void uiText(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c) { text(v, x, y, s, fs, c); }
+void uiText(std::vector<float>& v, float x, float y, const char* s, float fs, const float* c) { text(v, x, y, s, fs, c); }
 
 void UI::init() {
   prog = linkProgram(UI_VS, UI_FS);
-  const int GW = 8, GH = 12, N = 96, TW = GW * N;
-  std::vector<unsigned char> pix(TW * GH, 0);
-  for (int g = 0; g < 95; g++)
-    for (int r = 0; r < GH; r++)
-      for (int b = 0; b < GW; b++)
-        if (FONT[g][r] & (0x80 >> b)) pix[r * TW + g * GW + b] = 255;
-  for (int r = 0; r < GH; r++)
-    for (int b = 0; b < GW; b++) pix[r * TW + 95 * GW + b] = 255;
-
+  // smooth anti-aliased glyph atlas (see font.h)
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glGenTextures(1, &tex);
   glBindTexture(GL_TEXTURE_2D, tex);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, TW, GH, 0, GL_RED, GL_UNSIGNED_BYTE, pix.data());
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, FONT_ATLAS_W, FONT_ATLAS_H, 0, GL_RED, GL_UNSIGNED_BYTE, FONT_ATLAS);
+  glGenerateMipmap(GL_TEXTURE_2D);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
@@ -128,8 +124,8 @@ void UI::init() {
   for (Hold& b : hb) { b.id = -1; b.held = false; }
 }
 
-int UI::fsFor(int w, int h) {
-  return std::max(2, (int)(std::min(w, h) / 540.f * 1.5f + 0.5f));
+float UI::fsFor(int w, int h, float scale) {
+  return std::max(2.f, std::min(w, h) / 540.f * 1.5f) * scale;
 }
 
 bool UI::down(int id, float x, float y) {
@@ -142,7 +138,7 @@ bool UI::down(int id, float x, float y) {
     }
   }
   auto in = [&](const float* r) { return r[2] > 0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
-  bool hit = in(btnR) || in(editBtnR) || in(codeBtnR) || (open && in(panR)) || (edit && (in(edR) || in(lpR) || in(rpR)));
+  bool hit = in(uiBtnR) || in(btnR) || in(editBtnR) || in(codeBtnR) || (open && in(panR)) || (edit && (in(edR) || in(lpR) || in(rpR)));
   if (!hit || uiId >= 0) return false;
   uiId = id; px = qx = x; py = qy = y;
   pressed = true; held = true;
@@ -187,7 +183,8 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   v.clear();
 
   if (ed.open) {   // full-screen script editor
-    ed.draw(v, w, h, fsFor(w, h), 1.f / std::max(fps, 10.f));
+    ed.topInset = topInset;
+    ed.draw(v, w, h, fsFor(w, h, s.textScale), 1.f / std::max(fps, 10.f));
     drawToast(w, h, fps);
     flush(w, h);
     return;
@@ -202,9 +199,10 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   Obj* o = (sel >= 0 && sel < n) ? &sc.objs[sel] : nullptr;
   const bool pl = (sel == -2);
 
-  const int fs = fsFor(w, h);
+  const float fb = fsFor(w, h);                    // size of the joystick and round buttons
+  const float fs = fsFor(w, h, s.textScale);       // size of text and menus (TEXT SIZE in settings)
   const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs, rr = ch + pad;
-  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f}, BTN[4] = {0.22f, 0.22f, 0.26f, 0.95f};
+  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.6f}, BTN[4] = {0.22f, 0.22f, 0.26f, 0.95f};
   const float ON[4] = {0.17f, 0.5f, 0.97f, 1}, TRACK[4] = {0.1f, 0.1f, 0.12f, 0.95f};
   auto hit = [&](float x, float y, float bw, float bh) {
     return qx >= x && qx <= x + bw && qy >= y && qy <= y + bh;
@@ -213,7 +211,7 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   const bool narrow = w < PWl + PWr + 3 * pad;   // phone held upright: panels can't sit side by side
 
   // on-screen joystick (appears where your left thumb lands)
-  const float JR = 44.f * fs;
+  const float JR = 44.f * fb;
   float scx, scy, kx, ky;
   if (st.on) {
     scx = st.sx; scy = st.sy;
@@ -244,8 +242,23 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     text(v, hb[i].c[0] - strlen(lb) * cw / 2, hb[i].c[1] - ch / 2, lb, fs, WHITE);
   }
 
-  // top buttons: SETTINGS and EDIT / PLAY
-  float bx = pad, by = pad, bw = 8 * cw + 2 * pad, bh = ch + 2 * pad;
+  // top buttons: UI (hide / show every menu), SETTINGS, EDIT / PLAY, CODE.  They start below the status bar.
+  float by = pad + topInset, bh = ch + 2 * pad, uw = 2 * cw + 2 * pad;
+  uiBtnR[0] = pad; uiBtnR[1] = by; uiBtnR[2] = uw; uiBtnR[3] = bh;
+  if (press && hit(pad, by, uw, bh)) { s.hideHud = s.hideHud ? 0 : 1; dirty = true; }
+  const bool hideNow = s.hideHud != 0;
+  {
+    const float FAINT[4] = {0, 0, 0, 0.3f}, FT[4] = {1, 1, 1, 0.6f};
+    rect(v, pad, by, uw, bh, hideNow ? FAINT : ON);
+    text(v, pad + pad, by + pad, "UI", fs, hideNow ? FT : WHITE);
+  }
+  if (hideNow) {   // everything else is hidden: only the joystick, jump button and this small button stay
+    for (float* r : {btnR, editBtnR, codeBtnR, panR, edR, lpR, rpR}) r[0] = r[1] = r[2] = r[3] = 0;
+    drawToast(w, h, fps);
+    flush(w, h);
+    return;
+  }
+  float bx = pad + uw + gap, bw = 8 * cw + 2 * pad;
   btnR[0] = bx; btnR[1] = by; btnR[2] = bw; btnR[3] = bh;
   if (press && hit(bx, by, bw, bh)) {
     open = !open;
@@ -468,18 +481,18 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   }
 
   // fps counter (top right)
-  char fb[24];
-  snprintf(fb, sizeof fb, "%d FPS", (int)(fps + 0.5f));
-  float fw = strlen(fb) * cw + 2 * pad;
-  rect(v, w - fw - pad, pad, fw, bh, DARK);
-  text(v, w - fw, pad + pad, fb, fs, WHITE);
+  char fpsTxt[24];
+  snprintf(fpsTxt, sizeof fpsTxt, "%d FPS", (int)(fps + 0.5f));
+  float fw = strlen(fpsTxt) * cw + 2 * pad;
+  rect(v, w - fw - pad, by, fw, bh, DARK);
+  text(v, w - fw, by + pad, fpsTxt, fs, WHITE);
 
   // ---- SETTINGS (left) ----
   panR[0] = panR[1] = panR[2] = panR[3] = 0;
   if (open) {
     const float PW = 26 * cw, qH = ch + pad, trH = ch + pad;
     const float blk = ch + gap + trH + 2 * gap;
-    const float PH = pad + ch + gap + qH + 2 * gap + 4 * blk + (ch + pad) + pad;
+    const float PH = pad + ch + gap + qH + 2 * gap + 5 * blk + (ch + pad) + pad;
     const float x = pad, y = panY;
     panR[0] = x; panR[1] = y; panR[2] = PW; panR[3] = PH;
     rect(v, x, y, PW, PH, DARK);
@@ -521,6 +534,7 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     slider(2, "SUN DIRECTION", s.sunAz, 0, 360, 0);
     slider(3, "SUN STRENGTH", s.sunStr, 0, 3, 1);
     slider(4, "BRIGHTNESS", s.bright, 0.5f, 2, 1);
+    slider(5, "TEXT SIZE", s.textScale, 0.7f, 1.6f, 1);
 
     float rw = 7 * cw, rh = ch + pad;
     rect(v, x0, cy, rw, rh, BTN);
@@ -533,9 +547,9 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
 }
 
 void UI::drawToast(int w, int h, float fps) {
-  const int fs = fsFor(w, h);
+  const float fs = fsFor(w, h, cur ? cur->textScale : 1.f);
   const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
-  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.72f};
+  const float WHITE[4] = {1, 1, 1, 1}, DARK[4] = {0, 0, 0, 0.6f};
   // short message (SAVED, ADDED ...)
   if (toastTime > 0) {
     toastTime -= 1.f / std::max(fps, 10.f);
@@ -556,9 +570,10 @@ void UI::drawToast(int w, int h, float fps) {
     size_t widest = 0;
     for (const std::string& l : lines) widest = std::max(widest, l.size());
     float tw = widest * cw + 4 * pad, th = lines.size() * (ch + gap) - gap + 2 * pad;
-    rect(v, (w - tw) / 2, h * 0.12f, tw, th, DARK);
+    const float ty0 = h * 0.12f + topInset;
+    rect(v, (w - tw) / 2, ty0, tw, th, DARK);
     for (size_t i = 0; i < lines.size(); i++)
-      text(v, (w - tw) / 2 + 2 * pad, h * 0.12f + pad + i * (ch + gap), lines[i].c_str(), fs, WHITE);
+      text(v, (w - tw) / 2 + 2 * pad, ty0 + pad + i * (ch + gap), lines[i].c_str(), fs, WHITE);
   }
 
 }

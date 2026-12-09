@@ -44,6 +44,8 @@ struct Settings {
   float sunElev = 30, sunAz = 160;
   float sunStr = 1.0f;                // 0..3
   float bright = 1.0f;                // 0.5..2
+  int hideHud = 0;                    // 1 = menus hidden (only the small UI button stays)
+  float textScale = 1.0f;             // 0.7..1.6 text and button size
 };
 
 struct Quality { float scale; int shadowSize; int pcf; int spec; };
@@ -132,7 +134,7 @@ void reloadZyo(AAssetManager* am);
 
 // ui.cpp helpers shared with codeedit.cpp
 void uiRect(std::vector<float>& v, float x, float y, float w, float h, const float* c);
-void uiText(std::vector<float>& v, float x, float y, const char* s, int fs, const float* c);
+void uiText(std::vector<float>& v, float x, float y, const char* s, float fs, const float* c);
 
 // codeedit.cpp: in-app ZyoSlash+ editor
 enum { K_CHAR, K_SHIFT, K_BACK, K_ENTER, K_LEFT, K_RIGHT, K_SYM, K_SNIP, K_SAVE, K_RUN, K_CLOSE, K_FILES, K_OPEN, K_DEL, K_NEW, K_ADD, K_ADD_SERVER, K_ADD_CLIENT, K_ADD_TABLE, K_KB };
@@ -163,7 +165,8 @@ struct CodeEditor {
   // layout / touch (rebuilt every frame)
   std::vector<CKey> keys;
   float tx = 0, ty = 0, tw = 0, th = 0, lineH = 20, charW = 16, gutter = 64, blink = 0;
-  int efs = 2;
+  float efs = 2;
+  float topInset = 0;                    // pixels under the phone's status bar
   int scrollId = -1, colStart = 0, heldId = -1;
   float downX = 0, downY = 0, scrollStart = 0, heldTime = 0, repeatTime = 0;
   bool moved = false;
@@ -188,7 +191,7 @@ struct CodeEditor {
   void down(int id, float x, float y);
   void move(int id, float x, float y);
   void up(int id);
-  void draw(std::vector<float>& v, int w, int h, int fs, float dt);
+  void draw(std::vector<float>& v, int w, int h, float fs, float dt);
 };
 
 // ui.cpp: tiny touch UI drawn with OpenGL
@@ -199,7 +202,7 @@ struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // rou
 struct UI {
   void init();
   void frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const StickView& st);
-  static int fsFor(int w, int h);
+  static float fsFor(int w, int h, float scale = 1.f);   // text size in 8x12 cell units
   bool down(int id, float x, float y);   // true = the UI took this touch
   void move(int id, float x, float y);
   bool up(int id);
@@ -215,7 +218,8 @@ struct UI {
   bool showExp = false, showProp = false, showColor = false;   // editor panels
   Hold hb[2];                   // JUMP, or UP / DOWN while editing
   CodeEditor ed;                // the script editor (full screen)
-  float codeBtnR[4] = {0, 0, 0, 0};
+  float codeBtnR[4] = {0, 0, 0, 0}, uiBtnR[4] = {0, 0, 0, 0};
+  float topInset = 0;           // pixels under the phone's status bar (set by main)
   void flush(int w, int h);
   void drawToast(int w, int h, float fps);
 

@@ -390,7 +390,7 @@ void CodeEditor::up(int id) {
 }
 
 // ---------- drawing ----------
-void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
+void CodeEditor::draw(std::vector<float>& v, int w, int h, float fs, float dt) {
   const float cw = 8.f * fs, ch = 12.f * fs, pad = 4.f * fs, gap = 3.f * fs;
   const float BG[4] = {0.05f, 0.06f, 0.08f, 1}, BAR[4] = {0.12f, 0.13f, 0.17f, 1}, KEY[4] = {0.24f, 0.25f, 0.30f, 1};
   const float SPEC[4] = {0.17f, 0.18f, 0.22f, 1}, ON[4] = {0.17f, 0.5f, 0.97f, 1}, WHITE[4] = {1, 1, 1, 1};
@@ -409,7 +409,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
     }
   }
 
-  efs = std::max(2, fs - 1);
+  efs = std::max(2.f, fs - 1.f);
   charW = 8.f * efs; lineH = 12.f * efs + 2 * efs;
   const float barH = ch + 2 * pad, kh = ch * 2.0f, sh = ch + pad;
 
@@ -438,7 +438,8 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
   const bool statusLine = !status.empty();
   const float stH = statusLine ? ch + pad : 0;
 
-  tx = pad; ty = barH + 2 * pad; tw = w - 2 * pad;
+  const float T = topInset;   // the phone's status bar
+  tx = pad; ty = barH + 2 * pad + T; tw = w - 2 * pad;
   th = std::max(2 * lineH, kbTop - gap - stH - ty);
   gutter = 4 * charW;
 
@@ -531,12 +532,12 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
   uiRect(v, 0, ty + th, (float)w, h - (ty + th), BG);
 
   // ---- top bar ----
-  uiRect(v, 0, 0, (float)w, barH + pad, BAR);
+  uiRect(v, 0, 0, (float)w, barH + pad + T, BAR);
   float rx = w - pad;
   auto barBtn = [&](const char* label, int type, const float* col) {
     float bw = (strlen(label) + 2) * cw;
     rx -= bw;
-    addKey(rx, pad, bw, barH - pad, type, 0, label, col);
+    addKey(rx, pad + T, bw, barH - pad, type, 0, label, col);
     rx -= gap;
   };
   barBtn("X", K_CLOSE, SPEC);
@@ -544,8 +545,8 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
   barBtn("SAVE", K_SAVE, dirty ? ON : SPEC);
   barBtn("KB", K_KB, phoneKb ? ON : SPEC);                 // blue = your phone's own keyboard
   float fw = 7 * cw, plw = 3 * cw;
-  addKey(pad, pad, fw, barH - pad, K_FILES, 0, "FILES", showFiles ? ON : SPEC);
-  addKey(pad + fw + gap, pad, plw, barH - pad, K_ADD, 0, "+", showAdd ? ON : RUNC);   // insert a new script
+  addKey(pad, pad + T, fw, barH - pad, K_FILES, 0, "FILES", showFiles ? ON : SPEC);
+  addKey(pad + fw + gap, pad + T, plw, barH - pad, K_ADD, 0, "+", showAdd ? ON : RUNC);   // insert a new script
   {
     std::string head;
     for (size_t i = 0; i < lines.size() && i < 12; i++) head += lines[i] + "\n";
@@ -553,7 +554,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
     float nx = pad + fw + gap + plw + gap + pad;
     int maxc = std::max(4, (int)((rx - nx) / cw));
     if ((int)nm.size() > maxc) nm = nm.substr(0, maxc);
-    uiText(v, nx, pad + (barH - pad - ch) / 2, nm.c_str(), fs, WHITE);
+    uiText(v, nx, pad + T + (barH - pad - ch) / 2, nm.c_str(), fs, WHITE);
   }
 
   if (statusLine) {
@@ -598,7 +599,7 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, int fs, float dt) {
   // ---- the "+" menu: insert a script object ----
   if (showAdd) {
     const float mx = pad + fw + gap, mw = (strlen("+ ControlTablescript") + 2) * cw, mh = kh * 0.9f;
-    float my = barH + pad;
+    float my = barH + pad + T;
     const float items[3] = {K_ADD_SERVER, K_ADD_CLIENT, K_ADD_TABLE};
     const char* names[3] = {"+ ServerScript", "+ ClientScript", "+ ControlTablescript"};
     for (int i = 0; i < 3; i++) {

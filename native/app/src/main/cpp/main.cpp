@@ -41,6 +41,8 @@ struct State {
   std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
   float time = 0;
   float face = 0, fps = 60;
+  float topInset = 0;
+  int insetTimer = 0;
   Camera lastView;                 // what the player saw last frame (for clicking on blocks)
   std::vector<InEv> evs;           // taps and mouse clicks waiting to be handled
   bool mouseOn = false;
@@ -290,6 +292,66 @@ static int unicodeFromKey(android_app* app, int action, int code, int meta) {
   return u;
 }
 
+// How many pixels at the top are covered by the phone's status bar? (0 if our window starts below it)
+static float systemTopInset(android_app* app) {
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) vm->AttachCurrentThread(&env, nullptr);
+  if (!env) return 0;
+  jobject act = app->activity->clazz;
+  int statusH = 0, contentTop = -1;
+  jclass actCls = env->GetObjectClass(act);
+  if (!actCls) return 0;
+  // height of the status bar from Android's resources
+  jmethodID getRes = env->GetMethodID(actCls, "getResources", "()Landroid/content/res/Resources;");
+  jobject res = getRes ? env->CallObjectMethod(act, getRes) : nullptr;
+  if (res) {
+    jclass resCls = env->GetObjectClass(res);
+    jmethodID getId = env->GetMethodID(resCls, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I");
+    jmethodID getPx = env->GetMethodID(resCls, "getDimensionPixelSize", "(I)I");
+    jstring n = env->NewStringUTF("status_bar_height"), t = env->NewStringUTF("dimen"), p = env->NewStringUTF("android");
+    if (getId && getPx) {
+      int id = env->CallIntMethod(res, getId, n, t, p);
+      if (id > 0) statusH = env->CallIntMethod(res, getPx, id);
+    }
+    env->DeleteLocalRef(n); env->DeleteLocalRef(t); env->DeleteLocalRef(p);
+    env->DeleteLocalRef(resCls); env->DeleteLocalRef(res);
+  }
+  // where on the screen does our window start? (0 = it is drawn under the status bar)
+  jmethodID getWin = env->GetMethodID(actCls, "getWindow", "()Landroid/view/Window;");
+  jobject win = getWin ? env->CallObjectMethod(act, getWin) : nullptr;
+  if (win) {
+    jclass winCls = env->GetObjectClass(win);
+    jmethodID getDecor = env->GetMethodID(winCls, "getDecorView", "()Landroid/view/View;");
+    jobject decor = getDecor ? env->CallObjectMethod(win, getDecor) : nullptr;
+    if (decor) {
+      jclass viewCls = env->GetObjectClass(decor);
+      jmethodID findV = env->GetMethodID(viewCls, "findViewById", "(I)Landroid/view/View;");
+      jobject content = findV ? env->CallObjectMethod(decor, findV, 0x01020002) : nullptr;   // android.R.id.content
+      if (content) {
+        jclass cc = env->GetObjectClass(content);
+        jmethodID loc = env->GetMethodID(cc, "getLocationOnScreen", "([I)V");
+        jintArray arr = env->NewIntArray(2);
+        if (loc && arr) {
+          env->CallVoidMethod(content, loc, arr);
+          jint xy[2] = {0, -1};
+          env->GetIntArrayRegion(arr, 0, 2, xy);
+          contentTop = xy[1];
+        }
+        if (arr) env->DeleteLocalRef(arr);
+        env->DeleteLocalRef(cc); env->DeleteLocalRef(content);
+      }
+      env->DeleteLocalRef(viewCls); env->DeleteLocalRef(decor);
+    }
+    env->DeleteLocalRef(winCls); env->DeleteLocalRef(win);
+  }
+  env->DeleteLocalRef(actCls);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  float inset = (float)statusH;
+  if (contentTop >= 0) inset = std::max(0.f, (float)(statusH - contentTop));
+  return inset;
+}
+
 // keys from your phone's keyboard (or a bluetooth keyboard) go into the code editor
 static int32_t onKey(android_app* app, AInputEvent* e) {
   if (!S.ui.ed.open) return 0;                 // the game itself does not use the keyboard
@@ -420,6 +482,11 @@ void android_main(android_app* app) {
 
     eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
+    if (S.insetTimer-- <= 0) {   // re-check about once a second (rotation, status bar changes)
+      S.topInset = systemTopInset(S.app);
+      S.insetTimer = 60;
+    }
+    S.ui.topInset = S.topInset;
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
     if (S.ui.ed.kbReq) {   // show / hide the phone's own keyboard for the code editor
