@@ -1,4 +1,5 @@
 #include <android_native_app_glue.h>
+#include <android/window.h>
 #include <android/log.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -43,6 +44,7 @@ struct State {
   float face = 0, fps = 60;
   float topInset = 0;
   int insetTimer = 0;
+  bool isFull = false;           // status bar hidden right now
   Camera lastView;                 // what the player saw last frame (for clicking on blocks)
   std::vector<InEv> evs;           // taps and mouse clicks waiting to be handled
   bool mouseOn = false;
@@ -482,8 +484,16 @@ void android_main(android_app* app) {
 
     eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
+    // UI hidden -> the phone's status bar hides too (full screen). Showing the UI brings it back.
+    // The code editor always keeps it, because the phone keyboard needs the window to be able to shrink.
+    bool wantFull = S.set.hideHud != 0 && !S.ui.ed.open;
+    if (wantFull != S.isFull) {
+      S.isFull = wantFull;
+      ANativeActivity_setWindowFlags(S.app->activity, wantFull ? AWINDOW_FLAG_FULLSCREEN : 0, wantFull ? 0 : AWINDOW_FLAG_FULLSCREEN);
+      S.insetTimer = 0;
+    }
     if (S.insetTimer-- <= 0) {   // re-check about once a second (rotation, status bar changes)
-      S.topInset = systemTopInset(S.app);
+      S.topInset = S.isFull ? 0.f : systemTopInset(S.app);
       S.insetTimer = 60;
     }
     S.ui.topInset = S.topInset;
