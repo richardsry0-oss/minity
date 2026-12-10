@@ -45,6 +45,7 @@ struct Settings {
   float sunStr = 1.0f;                // 0..3
   float bright = 1.0f;                // 0.5..2
   int hideHud = 0;                    // 1 = menus hidden (only the small UI button stays)
+  int hideStatus = 1;                 // 1 = hide the phone's status bar while playing (like other games)
   float textScale = 1.0f;             // 0.7..1.6 text and button size
 };
 

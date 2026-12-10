@@ -7,7 +7,7 @@
         android:exported="true"
         android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|keyboard"
         android:windowSoftInputMode="adjustResize"
-        android:theme="@android:style/Theme.NoTitleBar">
+        android:theme="@style/AppTheme">
       <meta-data android:name="android.app.lib_name" android:value="minity" />
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />

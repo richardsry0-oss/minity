@@ -41,7 +41,7 @@ bool loadSettings(const std::string& path, Settings& s) {
   FILE* f = fopen(path.c_str(), "r");
   if (!f) return false;
   Settings t;
-  int n = fscanf(f, "%d %f %f %f %f %d %f", &t.quality, &t.sunElev, &t.sunAz, &t.sunStr, &t.bright, &t.hideHud, &t.textScale);
+  int n = fscanf(f, "%d %f %f %f %f %d %f %d", &t.quality, &t.sunElev, &t.sunAz, &t.sunStr, &t.bright, &t.hideHud, &t.textScale, &t.hideStatus);
   fclose(f);
   if (n < 5 || t.quality < 0 || t.quality > 3) return false;
   if (t.textScale < 0.7f || t.textScale > 1.6f) t.textScale = 1.f;
@@ -52,7 +52,7 @@ bool loadSettings(const std::string& path, Settings& s) {
 void saveSettings(const std::string& path, const Settings& s) {
   FILE* f = fopen(path.c_str(), "w");
   if (!f) return;
-  fprintf(f, "%d %.1f %.1f %.2f %.2f %d %.2f\n", s.quality, s.sunElev, s.sunAz, s.sunStr, s.bright, s.hideHud, s.textScale);
+  fprintf(f, "%d %.1f %.1f %.2f %.2f %d %.2f %d\n", s.quality, s.sunElev, s.sunAz, s.sunStr, s.bright, s.hideHud, s.textScale, s.hideStatus);
   fclose(f);
 }
 
@@ -492,7 +492,7 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   if (open) {
     const float PW = 26 * cw, qH = ch + pad, trH = ch + pad;
     const float blk = ch + gap + trH + 2 * gap;
-    const float PH = pad + ch + gap + qH + 2 * gap + 5 * blk + (ch + pad) + pad;
+    const float PH = pad + ch + gap + qH + 2 * gap + 5 * blk + (ch + pad + gap) + (ch + pad) + pad;
     const float x = pad, y = panY;
     panR[0] = x; panR[1] = y; panR[2] = PW; panR[3] = PH;
     rect(v, x, y, PW, PH, DARK);
@@ -535,6 +535,16 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     slider(3, "SUN STRENGTH", s.sunStr, 0, 3, 1);
     slider(4, "BRIGHTNESS", s.bright, 0.5f, 2, 1);
     slider(5, "TEXT SIZE", s.textScale, 0.7f, 1.6f, 1);
+
+    {   // hide the phone's status bar while playing
+      char sbt[32];
+      snprintf(sbt, sizeof sbt, "STATUS BAR: %s", s.hideStatus ? "HIDDEN" : "SHOWN");
+      float sw = (strlen(sbt) + 2) * cw, sh = ch + pad;
+      rect(v, x0, cy, sw, sh, s.hideStatus ? ON : BTN);
+      text(v, x0 + cw, cy + (sh - ch) / 2, sbt, fs, WHITE);
+      if (press && hit(x0, cy, sw, sh)) { s.hideStatus = s.hideStatus ? 0 : 1; dirty = true; }
+      cy += sh + gap;
+    }
 
     float rw = 7 * cw, rh = ch + pad;
     rect(v, x0, cy, rw, rh, BTN);
