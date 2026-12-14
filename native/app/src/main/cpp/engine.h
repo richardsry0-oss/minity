@@ -182,6 +182,7 @@ struct CodeEditor {
   void opened();
   void moveV(int d);
   void delForward();
+  void typedText(const std::string& s);   // text from the phone keyboard (\b = backspace, \n = enter)
   void deleteUser(const std::string& name);
   void setError(const std::string& e);
   void typeStr(const std::string& s);

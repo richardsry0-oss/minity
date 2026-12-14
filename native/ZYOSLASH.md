@@ -99,8 +99,9 @@ Mistakes show on screen as `ZYO file line N` with what is wrong.
 ## Writing scripts inside the app
 Tap **CODE** (top left). You get a full-screen editor with colors.
 
-- **Keyboard:** it uses your phone's own keyboard. If yours doesn't show up, tap **KB** (top right) to switch to
-  Minity's built-in keyboard, and tap it again to switch back. A Bluetooth keyboard works too
+- **Keyboard:** it uses your phone's own keyboard (Gboard, Samsung, SwiftKey ...). Autocorrect and suggestions are
+  turned off while you type code, so nothing gets changed behind your back. Smart quotes become plain ones.
+  If it doesn't show up, tap **KB** (top right) to switch to Minity's built-in keyboard, and tap it again to switch back. A Bluetooth keyboard works too
   (Ctrl+S saves, Ctrl+R runs, Tab indents). The Back button closes the editor.
 - **+** inserts a new script: **ServerScript**, **ClientScript** or **ControlTablescript**. It makes the file with
   the right first line and a starter template, and it loads by itself.

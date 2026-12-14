@@ -5,6 +5,7 @@
 #include <GLES3/gl3.h>
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include "engine.h"
@@ -323,6 +324,34 @@ static float systemTopInset(android_app* app) {
   return (float)statusH;
 }
 
+// Text typed on the phone's keyboard arrives from Java (MinityActivity) on another thread
+static std::mutex g_textMx;
+static std::string g_typed;
+
+extern "C" JNIEXPORT void JNICALL Java_com_minity_engine_MinityActivity_nativeOnText(JNIEnv* env, jclass, jstring s) {
+  if (!s) return;
+  const char* c = env->GetStringUTFChars(s, nullptr);
+  if (!c) return;
+  { std::lock_guard<std::mutex> lock(g_textMx); g_typed += c; }
+  env->ReleaseStringUTFChars(s, c);
+}
+
+// ask MinityActivity to show / hide the phone's keyboard; false if that did not work
+static bool callActivity(android_app* app, const char* method) {
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) vm->AttachCurrentThread(&env, nullptr);
+  if (!env) return false;
+  jobject act = app->activity->clazz;
+  jclass cls = env->GetObjectClass(act);
+  jmethodID m = cls ? env->GetMethodID(cls, method, "()V") : nullptr;
+  bool ok = false;
+  if (m) { env->CallVoidMethod(act, m); ok = !env->ExceptionCheck(); }
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (cls) env->DeleteLocalRef(cls);
+  return ok;
+}
+
 // keys from your phone's keyboard (or a bluetooth keyboard) go into the code editor
 static int32_t onKey(android_app* app, AInputEvent* e) {
   if (!S.ui.ed.open) return 0;                 // the game itself does not use the keyboard
@@ -470,9 +499,17 @@ void android_main(android_app* app) {
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
     if (S.ui.ed.kbReq) {   // show / hide the phone's own keyboard for the code editor
-      if (S.ui.ed.kbReq == 1) ANativeActivity_showSoftInput(S.app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
-      else ANativeActivity_hideSoftInput(S.app->activity, 0);
+      bool show = S.ui.ed.kbReq == 1;
+      if (!callActivity(S.app, show ? "showKeyboard" : "hideKeyboard")) {   // fallback to the old Android call
+        if (show) ANativeActivity_showSoftInput(S.app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
+        else ANativeActivity_hideSoftInput(S.app->activity, 0);
+      }
       S.ui.ed.kbReq = 0;
+    }
+    {   // what you typed on the phone keyboard goes into the editor
+      std::string typed;
+      { std::lock_guard<std::mutex> lock(g_textMx); typed.swap(g_typed); }
+      if (!typed.empty() && S.ui.ed.open) S.ui.ed.typedText(typed);
     }
     if (S.ui.ed.cmd == ED_RUN) {   // RUN in the code editor: load the scripts, then play
       S.ui.ed.cmd = ED_NONE;

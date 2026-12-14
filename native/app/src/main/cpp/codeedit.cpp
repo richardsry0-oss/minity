@@ -143,13 +143,13 @@ void CodeEditor::refreshList() {
 // ---------- phone keyboard setting ----------
 void CodeEditor::loadConfig() {
   std::string t;
-  if (!dir.empty() && readFile(dir + "/kb.cfg", t) && !t.empty()) phoneKb = (t[0] == '1');
+  if (!dir.empty() && readFile(dir + "/kb2.cfg", t) && !t.empty()) phoneKb = (t[0] == '1');   // kb2: everyone starts on the phone keyboard
 }
 
 void CodeEditor::saveConfig() {
   if (dir.empty()) return;
   mkdir(dir.c_str(), 0755);
-  FILE* f = fopen((dir + "/kb.cfg").c_str(), "wb");
+  FILE* f = fopen((dir + "/kb2.cfg").c_str(), "wb");
   if (!f) return;
   fputs(phoneKb ? "1" : "0", f);
   fclose(f);
@@ -277,6 +277,29 @@ void CodeEditor::backspace() {
     cl--;
   } else return;
   dirty = true; follow = true; status.clear();
+}
+
+// what the phone keyboard typed. Smart quotes and dashes become plain ones, so code never breaks.
+void CodeEditor::typedText(const std::string& s) {
+  for (size_t i = 0; i < s.size(); i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '\b') backspace();
+    else if (c == '\n') enter();
+    else if (c == '\r') continue;
+    else if (c == '\t') typeStr("    ");
+    else if (c >= 32 && c < 127) typeStr(std::string(1, (char)c));
+    else if (c == 0xE2 && i + 2 < s.size()) {   // “ ” ‘ ’ – — …
+      unsigned char a = (unsigned char)s[i + 1], b = (unsigned char)s[i + 2];
+      if (a == 0x80 && (b == 0x9C || b == 0x9D)) typeStr("\"");
+      else if (a == 0x80 && (b == 0x98 || b == 0x99)) typeStr("'");
+      else if (a == 0x80 && (b == 0x93 || b == 0x94)) typeStr("-");
+      else if (a == 0x80 && b == 0xA6) typeStr("...");
+      i += 2;
+    } else if (c >= 0xC0) {                     // some other symbol: skip its bytes
+      int extra = c >= 0xF0 ? 3 : (c >= 0xE0 ? 2 : 1);
+      i += extra;
+    }
+  }
 }
 
 void CodeEditor::moveV(int d) {
@@ -423,7 +446,8 @@ void CodeEditor::draw(std::vector<float>& v, int w, int h, float fs, float dt) {
   // ---- bottom: snippet buttons + keyboard (letters or symbols) ----
   struct Sn { const char* label; const char* text; };
   static const Sn SN[] = {{"Call", "Call "}, {"CallFunction", "CallFunction "}, {"GameGetFunction", "GameGetFunction:"},
-                          {"If", "If "}, {"Then", " Then"}, {"End", "End"}, {"Print", "Print("}, {"Find", "World:GameFindChild("}};
+                          {"If", "If "}, {"Then", " Then"}, {"End", "End"}, {"Print", "Print("}, {"Find", "World:GameFindChild("},
+                          {"(", "("}, {")", ")"}, {"[", "["}, {"]", "]"}, {"\"", "\""}, {":", ":"}, {"=", "="}, {".", "."}, {"..", ".."}};
   int snRows = 1;
   {
     float x = pad;
