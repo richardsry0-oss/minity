@@ -394,10 +394,11 @@ bool Renderer::init() {
   return true;
 }
 
-void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st, const PlayerPose& pose, const GizmoView& gz) {
+void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const float* vr, const Settings& st, const PlayerPose& pose, const GizmoView& gz) {
   const float PI = 3.14159265f;
   const Quality q = qualityInfo(st.quality);
-  int rw = std::max(1, (int)(w * q.scale)), rh = std::max(1, (int)(h * q.scale));
+  const float vw = std::max(1.f, vr[2]), vh = std::max(1.f, vr[3]);   // size of the Scene view
+  int rw = std::max(1, (int)(vw * q.scale)), rh = std::max(1, (int)(vh * q.scale));
   ensureScene(rw, rh);
   ensureShadow(q.shadowSize);
   const bool useSh = q.shadowSize > 0 && shadowFbo != 0;
@@ -418,7 +419,7 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   float u[3];
   cross3(u, r, f);
   float e[3] = {cam.x, cam.y, cam.z};
-  float fov = 60 * PI / 180, asp = (float)w / (float)h, tanH = tanf(fov * 0.5f);
+  float fov = 60 * PI / 180, asp = vw / vh, tanH = tanf(fov * 0.5f);
 
   float P[16], V[16], VP[16], M[16], LVP[16];
   persp(P, fov, asp, 0.1f, 500.f);
@@ -588,6 +589,9 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const Sett
   // ---- 3) put the scene texture on the screen ----
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, w, h);
+  glClearColor(0.157f, 0.157f, 0.157f, 1.f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glViewport((int)vr[0], h - (int)(vr[1] + vh), (int)vw, (int)vh);   // GL counts y from the bottom
   glDisable(GL_DEPTH_TEST);
   glUseProgram(presentProg);
   glActiveTexture(GL_TEXTURE0);

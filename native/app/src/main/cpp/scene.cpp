@@ -102,6 +102,7 @@ static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) 
       if (!o) continue;
       if (p[0] == "move" && p.size() >= 5) for (int i = 0; i < 3; i++) o->pos[i] += num(p[i + 2]);
       else if (p[0] == "scale" && p.size() >= 5) for (int i = 0; i < 3; i++) o->scl[i] = num(p[i + 2]);
+      else if (p[0] == "rotate" && p.size() >= 3) o->rot = num(p[2]);
       else if (p[0] == "color" && p.size() >= 3) parseColor(p[2], o->col);
     }
   }

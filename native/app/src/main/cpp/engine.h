@@ -116,7 +116,8 @@ struct Mesh { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; };
 
 struct Renderer {
   bool init();
-  void draw(const Scene& sc, const Camera& cam, int w, int h, const Settings& st,
+  // w, h = whole screen; vr = {x, y, width, height} of the Scene view inside it (pixels, top-left origin)
+  void draw(const Scene& sc, const Camera& cam, int w, int h, const float* vr, const Settings& st,
             const PlayerPose& pose, const GizmoView& gz);
   void ensureScene(int w, int h);
   void ensureShadow(int size);
@@ -196,48 +197,111 @@ struct CodeEditor {
   void draw(std::vector<float>& v, int w, int h, float fs, float dt);
 };
 
-// ui.cpp: tiny touch UI drawn with OpenGL
+// ui.cpp + editorui.cpp: the touch UI, drawn with OpenGL. Play mode = joystick and buttons over the game.
+// Edit mode = a Unity-style editor: menu bar, toolbar, Hierarchy, Scene, Inspector, Project / Console, status bar.
 enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER };
 
 struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // round hold-button (x, y, radius)
 
+struct Rc {
+  float x = 0, y = 0, w = 0, h = 0;
+  bool has(float px, float py) const { return w > 0 && h > 0 && px >= x && px <= x + w && py >= y && py <= y + h; }
+};
+
+struct MenuItem { std::string label; int id = 0; bool checked = false, enabled = true; };
+
 struct UI {
   void init();
+  void layout(int w, int h, const Settings& s);   // where the Scene view and the panels go (call before drawing the scene)
   void frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const StickView& st);
   static float fsFor(int w, int h, float scale = 1.f);   // text size in 8x12 cell units
   bool down(int id, float x, float y);   // true = the UI took this touch
   void move(int id, float x, float y);
   bool up(int id);
   void cancel();
-  void notify(const char* msg, float secs = 1.6f) { toast = msg; toastTime = secs; }
+  void notify(const char* msg, float secs = 1.6f);   // short message on screen + a line in the Console
+  void log(const std::string& msg, int kind);        // 0 info, 1 warning, 2 error
 
+  // ---- state the game loop reads / writes ----
   Settings def;
   std::string savePath;
-  bool open = false;            // settings panel
-  bool edit = false;            // editor mode
+  bool open = false;            // Project Settings panel
+  bool edit = false;            // editor mode (false = playing)
   int tool = 0;                 // 0 move, 1 scale
-  int cmd = CMD_NONE;           // set when an editor button is tapped
-  bool showExp = false, showProp = false, showColor = false;   // editor panels
+  int cmd = CMD_NONE;           // set when an editor action needs the game loop
+  bool paused = false;          // Pause button
+  int stepReq = 0;              // Step button
   Hold hb[2];                   // JUMP, or UP / DOWN while editing
   CodeEditor ed;                // the script editor (full screen)
-  float codeBtnR[4] = {0, 0, 0, 0}, uiBtnR[4] = {0, 0, 0, 0};
-  float topInset = 0;           // pixels under the phone's status bar (set by main)
-  void flush(int w, int h);
-  void drawToast(int w, int h, float fps);
+  float inset[4] = {0, 0, 0, 0};   // left, top, right, bottom: status bar / camera notch / nav bar (pixels)
+  float camYaw = 0, camPitch = 0;  // for the little axis gizmo in the Scene view
+  Rc sceneR;                    // where the 3D scene is drawn
 
+  // ---- dock layout (computed by layout()) ----
+  bool docks = false, sheet = false;
+  bool showHier = true, showInsp = true;
+  int bottomTab = 0;            // 0 Project, 1 Console   (landscape bottom dock)
+  int sheetTab = -1;            // phone held upright: -1 none, 0 Hierarchy, 1 Inspector, 2 Project, 3 Console
+  int toolRows = 1;
+  float tbBottom = 0;           // y where the toolbar ends
+  int justClosed = -1;          // which menu a tap just closed (so the same button does not reopen it)
+  Rc safeR, menuR, toolR, hierR, inspR, bottomR, sheetR, tabsR, statusR, sceneTabR;
+  bool foldT = true, foldR = true, foldS = true, foldP = true;   // Inspector foldouts
+
+  // ---- menus ----
+  bool dropOpen = false, dropPress = false;
+  int dropWhich = -1;           // 0..4 = menu bar entry, 10 = Hierarchy "+"
+  Rc dropR, dropAnchor;
+  std::vector<MenuItem> dropItems;
+
+  // ---- GL + touch state ----
   unsigned prog = 0, vao = 0, vbo = 0, tex = 0;
   int uiId = -1;
-  float px = 0, py = 0, qx = 0, qy = 0;
+  float px = 0, py = 0, qx = 0, qy = 0, scrubX = 0;
   bool pressed = false, held = false, dirty = false;
   int activeSlider = -1;
-  // explorer list scrolling / tapping
   bool listPressing = false, listMoved = false;
-  float listStartY = 0, scrollStart = 0, expScroll = 0;
-  int listRow = -1, pickRow = -1;
-  float btnR[4] = {0, 0, 0, 0}, editBtnR[4] = {0, 0, 0, 0}, panR[4] = {0, 0, 0, 0}, edR[4] = {0, 0, 0, 0};
-  float lpR[4] = {0, 0, 0, 0}, rpR[4] = {0, 0, 0, 0};
+  int listWhich = 0, listRow = -1, pickRow = -1, pickWhich = 0;
+  float listStartY = 0, scrollStart = 0, scroll[4] = {0, 0, 0, 0};   // 1 Hierarchy, 2 Project, 3 Console
+  int projTimer = 0;
   Settings* cur = nullptr;
   std::string toast;
   float toastTime = 0;
   std::vector<float> v;
+  std::vector<Rc> hitR;         // everything that takes touches (rebuilt every frame)
+
+  // ---- Console ----
+  std::vector<std::string> logText;
+  std::vector<int> logKind, logCount;
+  bool logDirty = false;
+
+  // ---- per-frame drawing context ----
+  struct Fc { float fs = 3, cw = 24, ch = 36, pad = 12, gap = 9, rr = 48; bool press = false; int w = 0, h = 0; } fc;
+
+  // editorui.cpp
+  void drawToolbar(Settings& s, Scene& sc, int& sel, float fps);
+  void drawMenuBar(Settings& s, Scene& sc, int& sel);
+  void docksFrame(Settings& s, Scene& sc, int& sel, int w, int h);
+  void hierarchyPanel(const Rc& r, Scene& sc, int& sel);
+  void inspectorPanel(const Rc& r, Settings& s, Scene& sc, int sel);
+  void consolePanel(const Rc& r);
+  void projectPanel(const Rc& r);
+  void bottomDock(const Rc& r);
+  void sceneHeader(const Rc& r);
+  void statusBar();
+  void axisGizmo();
+  void dropdownFrame(Settings& s, Scene& sc, int& sel);
+  void openDrop(int which, const Rc& anchor, Settings& s, Scene& sc, int sel);
+  void menuAction(int id, Settings& s, Scene& sc, int& sel);
+  void applyListPick(Scene& sc, int& sel);
+  void drawToast(int w, int h, float fps);
+  void flush(int w, int h);
+  // widgets
+  void addHit(const Rc& r) { hitR.push_back(r); }
+  bool hitq(const Rc& r) const { return r.has(qx, qy); }
+  float tabHeader(const Rc& r, const char* title);
+  bool button(const Rc& r, const char* label, bool active = false, const float* activeCol = nullptr, bool enabled = true);
+  bool field(int id, const Rc& r, const char* axis, const float* axisCol, float& val, float step, float lo, float hi, int mode = 0, bool enabled = true);
+  void listArea(int which, const Rc& r, float content);
+  bool foldout(const Rc& r, const char* title, bool& openState);
 };

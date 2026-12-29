@@ -43,8 +43,9 @@ struct State {
   std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
   float time = 0;
   float face = 0, fps = 60;
-  float topInset = 0;
+  float inset[4] = {0, 0, 0, 0};   // left, top, right, bottom safe margins
   int insetTimer = 0;
+  float vx = 0, vy = 0, vw = 1, vh = 1;   // the Scene view on screen
   bool isFull = false;           // status bar hidden right now
   Camera lastView;                 // what the player saw last frame (for clicking on blocks)
   std::vector<InEv> evs;           // taps and mouse clicks waiting to be handled
@@ -57,6 +58,11 @@ struct State {
   float dragT0 = 0, dragC[3] = {0, 0, 0}, dragPos[3] = {0, 0, 0}, dragScl[3] = {1, 1, 1};
 };
 static State S;
+
+// a ray from a touch point: measured inside the Scene view
+static Ray rayAt(const Camera& c, float x, float y) {
+  return makeRay(c, std::max(1, (int)S.vw), std::max(1, (int)S.vh), x - S.vx, y - S.vy);
+}
 
 static bool initEGL(ANativeWindow* win) {
   S.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -116,7 +122,7 @@ static void tryStartDrag(float x, float y) {
   selCenter(c);
   float len, th;
   gizmoSize(S.fcam, c, &len, &th);
-  Ray r = makeRay(S.fcam, S.w, S.h, x, y);
+  Ray r = rayAt(S.fcam, x, y);
   int a = pickAxis(c, len, th, r);
   if (a < 0) return;
   bool ok;
@@ -133,7 +139,7 @@ static void tryStartDrag(float x, float y) {
 
 static void applyDrag(float x, float y) {
   if (!anySel() || S.dragAxis < 0) return;
-  Ray r = makeRay(S.fcam, S.w, S.h, x, y);
+  Ray r = rayAt(S.fcam, x, y);
   bool ok;
   float t = axisParam(S.dragC, S.dragAxis, r, &ok);
   if (!ok) return;
@@ -173,6 +179,8 @@ static void startPlay(bool fromEdit) {
   S.cam.y = S.scene.player.spawn[1] + 1.6f;
   S.cam.z = S.scene.player.spawn[2];
   S.player = Player();
+  S.ui.paused = false;
+  S.ui.stepReq = 0;
   reloadZyo(S.am);                          // picks up anything you saved in the code editor
   scriptStart(S.scene);
   S.time = 0;
@@ -324,6 +332,59 @@ static float systemTopInset(android_app* app) {
   return (float)statusH;
 }
 
+// Safe margins in pixels: status / navigation bars that are showing right now, plus the camera notch
+static bool systemInsets(android_app* app, float* out) {
+  out[0] = out[1] = out[2] = out[3] = 0;
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) vm->AttachCurrentThread(&env, nullptr);
+  if (!env) return false;
+  bool ok = false;
+  auto method = [&](jclass c, const char* name, const char* sig) {
+    jmethodID m = c ? env->GetMethodID(c, name, sig) : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear();   // older Android: that method does not exist
+    return m;
+  };
+  jobject act = app->activity->clazz;
+  jclass actCls = env->GetObjectClass(act);
+  jmethodID getWin = method(actCls, "getWindow", "()Landroid/view/Window;");
+  jobject win = getWin ? env->CallObjectMethod(act, getWin) : nullptr;
+  jclass winCls = win ? env->GetObjectClass(win) : nullptr;
+  jmethodID getDecor = method(winCls, "getDecorView", "()Landroid/view/View;");
+  jobject decor = getDecor ? env->CallObjectMethod(win, getDecor) : nullptr;
+  jclass viewCls = decor ? env->GetObjectClass(decor) : nullptr;
+  jmethodID getIns = method(viewCls, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+  jobject ins = getIns ? env->CallObjectMethod(decor, getIns) : nullptr;
+  if (ins) {
+    ok = true;
+    jclass insCls = env->GetObjectClass(ins);
+    static const char* BAR[4] = {"getSystemWindowInsetLeft", "getSystemWindowInsetTop", "getSystemWindowInsetRight", "getSystemWindowInsetBottom"};
+    for (int i = 0; i < 4; i++) {
+      jmethodID m = method(insCls, BAR[i], "()I");
+      if (m) out[i] = (float)env->CallIntMethod(ins, m);
+    }
+    jmethodID getCut = method(insCls, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
+    jobject cut = getCut ? env->CallObjectMethod(ins, getCut) : nullptr;
+    if (cut) {
+      jclass cutCls = env->GetObjectClass(cut);
+      static const char* NOTCH[4] = {"getSafeInsetLeft", "getSafeInsetTop", "getSafeInsetRight", "getSafeInsetBottom"};
+      for (int i = 0; i < 4; i++) {
+        jmethodID m = method(cutCls, NOTCH[i], "()I");
+        if (m) out[i] = std::max(out[i], (float)env->CallIntMethod(cut, m));
+      }
+      env->DeleteLocalRef(cutCls); env->DeleteLocalRef(cut);
+    }
+    env->DeleteLocalRef(insCls); env->DeleteLocalRef(ins);
+  }
+  if (viewCls) env->DeleteLocalRef(viewCls);
+  if (decor) env->DeleteLocalRef(decor);
+  if (winCls) env->DeleteLocalRef(winCls);
+  if (win) env->DeleteLocalRef(win);
+  if (actCls) env->DeleteLocalRef(actCls);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return ok;
+}
+
 // Text typed on the phone's keyboard arrives from Java (MinityActivity) on another thread
 static std::mutex g_textMx;
 static std::string g_typed;
@@ -408,8 +469,9 @@ static int32_t onInput(android_app* app, AInputEvent* e) {
       S.evs.push_back({right ? EV_RIGHT : EV_LEFT, x, y});
       if (right) return 1;                          // a right click does not start moving or looking
     }
+    if (x < S.vx || x > S.vx + S.vw || y < S.vy || y > S.vy + S.vh) return 1;   // outside the Scene view
     Touch t; t.id = id; t.sx = t.x = x; t.sy = t.y = y; t.ms = nowMs(); t.mouse = isMouse;
-    if (x < S.w / 2.f && S.mt.id < 0) S.mt = t;
+    if (x < S.vx + S.vw / 2.f && S.mt.id < 0) S.mt = t;
     else if (S.lt.id < 0) {
       S.lt = t;
       if (S.ui.edit) tryStartDrag(x, y);  // grabbed a gizmo arrow?
@@ -445,7 +507,7 @@ static int32_t onInput(android_app* app, AInputEvent* e) {
       // a quick tap in edit mode selects the block under your finger
       bool tap = S.ui.edit && S.dragAxis < 0 &&
                  hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f && nowMs() - S.lt.ms < 350;
-      if (tap) S.sel = pickObject(S.scene, makeRay(S.fcam, S.w, S.h, S.lt.x, S.lt.y));
+      if (tap) S.sel = pickObject(S.scene, rayAt(S.fcam, S.lt.x, S.lt.y));
       // playing: a quick finger tap on a block is a Clicked
       bool tapPlay = !S.ui.edit && !S.ui.ed.open && !S.lt.mouse && S.dragAxis < 0 &&
                      hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f && nowMs() - S.lt.ms < 350;
@@ -491,11 +553,13 @@ void android_main(android_app* app) {
       S.insetTimer = 0;
     }
     if (S.insetTimer-- <= 0) {   // re-check about once a second (rotation, status bar changes)
-      S.topInset = systemTopInset(S.app);
-      if (S.topInset <= 0) S.topInset = 0.045f * (float)std::min(S.w, S.h) * 2.f;   // could not ask: use a typical size
-      S.insetTimer = 60;
+      if (!systemInsets(S.app, S.inset)) {   // could not ask: at least stay below the status bar
+        S.inset[0] = S.inset[2] = S.inset[3] = 0;
+        S.inset[1] = S.isFull ? 0.f : systemTopInset(S.app);
+      }
+      S.insetTimer = 30;
     }
-    S.ui.topInset = S.topInset;
+    for (int i = 0; i < 4; i++) S.ui.inset[i] = S.inset[i];
 
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
     if (S.ui.ed.kbReq) {   // show / hide the phone's own keyboard for the code editor
@@ -529,6 +593,8 @@ void android_main(android_app* app) {
     }
     if (S.sel >= (int)S.scene.objs.size() || S.sel < -2) S.sel = -1;
     const bool edit = S.ui.edit;
+    S.ui.layout(S.w, S.h, S.set);   // where the Scene view is this frame
+    S.vx = S.ui.sceneR.x; S.vy = S.ui.sceneR.y; S.vw = S.ui.sceneR.w; S.vh = S.ui.sceneR.h;
 
     // joystick -> mx, my  (-1..1)
     float mx = 0, my = 0;
@@ -540,8 +606,9 @@ void android_main(android_app* app) {
       if (len > 1) { mx /= len; my /= len; }
     }
 
-    if (!edit && !S.ui.ed.open) {
+    if (!edit && !S.ui.ed.open && (!S.ui.paused || S.ui.stepReq > 0)) {
       // ---- play: walk, jump, collide ----
+      if (S.ui.paused) { S.ui.stepReq--; dt = 1.f / 60.f; }   // Step button: exactly one frame
       const float speed = S.scene.player.speed;
       float dx = (cosf(S.cam.yaw) * mx + sinf(S.cam.yaw) * my) * speed * dt;
       float dz = (-sinf(S.cam.yaw) * mx + cosf(S.cam.yaw) * my) * speed * dt;
@@ -549,7 +616,7 @@ void android_main(android_app* app) {
       std::string msg;
 
       // ---- clicks and hover (finger or mouse) ----
-      auto pickAt = [&](float x, float y) { return pickObject(S.scene, makeRay(S.lastView, S.w, S.h, x, y)); };
+      auto pickAt = [&](float x, float y) { return pickObject(S.scene, rayAt(S.lastView, x, y)); };
       int mh = S.mouseOn ? pickAt(S.mouseX, S.mouseY) : -1;     // mouse pointer is on this block
       int fh = -1;                                              // finger is held (not dragging) on this block
       if (S.lt.id >= 0 && !S.lt.mouse && hypotf(S.lt.x - S.lt.sx, S.lt.y - S.lt.sy) < 12.f)
@@ -583,6 +650,8 @@ void android_main(android_app* app) {
         while (diff < -PI) diff += 2 * PI;
         S.face += diff * std::min(1.f, 12.f * dt);
       }
+    } else if (!edit && !S.ui.ed.open) {   // paused: the game is frozen
+      S.evs.clear();
     } else {   // not playing: nothing is hovered or clicked
       S.prevMouseHover = S.prevFingerHover = -1;
       S.evs.clear();
@@ -643,7 +712,10 @@ void android_main(android_app* app) {
     }
 
     S.lastView = playView;
-    S.ren.draw(S.scene, edit ? S.fcam : playView, S.w, S.h, S.set, pose, gz);
+    const float vr[4] = {S.vx, S.vy, S.vw, S.vh};
+    const Camera& seen = edit ? S.fcam : playView;
+    S.ui.camYaw = seen.yaw; S.ui.camPitch = seen.pitch;   // for the X Y Z compass
+    S.ren.draw(S.scene, seen, S.w, S.h, vr, S.set, pose, gz);
 
     StickView sv;
     sv.on = S.mt.id >= 0;

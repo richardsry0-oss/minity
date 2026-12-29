@@ -118,6 +118,7 @@ bool saveLevel(const std::string& path, const Scene& sc) {
     fprintf(f, "make %s %s\n", o.name.c_str(), o.type.c_str());
     fprintf(f, "move %s %.2f %.2f %.2f\n", o.name.c_str(), o.pos[0], o.pos[1], o.pos[2]);
     fprintf(f, "scale %s %.2f %.2f %.2f\n", o.name.c_str(), o.scl[0], o.scl[1], o.scl[2]);
+    if (o.rot != 0) fprintf(f, "rotate %s %.1f\n", o.name.c_str(), o.rot);
     fprintf(f, "color %s #%02x%02x%02x\n", o.name.c_str(), (int)(o.col[0] * 255 + 0.5f),
             (int)(o.col[1] * 255 + 0.5f), (int)(o.col[2] * 255 + 0.5f));
   }
