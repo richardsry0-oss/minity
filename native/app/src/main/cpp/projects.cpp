@@ -222,6 +222,62 @@ std::string expDir(const std::string& rootDir, const std::string& id) { return e
 std::string expLevelPath(const std::string& rootDir, const std::string& id) { return expDir(rootDir, id) + "/level.txt"; }
 std::string expSettingsPath(const std::string& rootDir, const std::string& id) { return expDir(rootDir, id) + "/settings.txt"; }
 std::string expScriptsDir(const std::string& rootDir, const std::string& id) { return expDir(rootDir, id) + "/scripts"; }
+std::string expModelsDir(const std::string& rootDir, const std::string& id) { return expDir(rootDir, id) + "/models"; }
+
+static bool endsGlb(const std::string& s) {
+  if (s.size() <= 4) return false;
+  std::string ext = s.substr(s.size() - 4);
+  for (char& c : ext) c = (char)tolower((unsigned char)c);
+  return ext == ".glb";
+}
+
+static std::string cleanAssetFile(const std::string& raw) {
+  size_t slash = raw.find_last_of("/\\");
+  std::string base = (slash == std::string::npos) ? raw : raw.substr(slash + 1);
+  std::string out;
+  for (char c : base) {
+    if (isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-') out += c;
+    else out += '_';
+  }
+  while (!out.empty() && out[0] == '.') out.erase(0, 1);
+  return out.empty() ? "asset" : out;
+}
+
+std::vector<std::string> listModels(const std::string& modelsDir) {
+  std::vector<std::string> out;
+  if (modelsDir.empty()) return out;
+  DIR* d = opendir(modelsDir.c_str());
+  if (!d) return out;
+  while (dirent* e = readdir(d)) {
+    std::string nm = e->d_name;
+    if (endsGlb(nm)) out.push_back(nm);
+  }
+  closedir(d);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool importAssetFile(const std::string& srcPath, const std::string& dstDir, const std::string& displayName, std::string& outName) {
+  if (!mkdirIfNeeded(dstDir)) return false;
+  std::string clean = cleanAssetFile(displayName);
+  size_t dot = clean.rfind('.');
+  std::string stem = (dot == std::string::npos) ? clean : clean.substr(0, dot);
+  std::string ext = (dot == std::string::npos) ? "" : clean.substr(dot);
+  for (char& c : ext) c = (char)tolower((unsigned char)c);
+  if (stem.empty()) stem = "asset";
+
+  std::string cand = stem + ext;
+  for (int i = 2; fileExists(dstDir + "/" + cand); i++) {
+    cand = stem + "_" + std::to_string(i) + ext;
+  }
+  std::string dstPath = dstDir + "/" + cand;
+  if (!copyFile(srcPath, dstPath)) {
+    unlink(dstPath.c_str());
+    return false;
+  }
+  outName = cand;
+  return true;
+}
 
 static bool dirExists(const std::string& path) {
   struct stat st;
@@ -382,6 +438,7 @@ bool createExperience(const std::string& rootDir, const std::string& name, int t
   std::string id = uniqueId(base, clean);
   std::string dir = base + "/" + id;
   if (!mkdirIfNeeded(dir) || !mkdirIfNeeded(dir + "/scripts")) { err = "Could not create experience"; return false; }
+  mkdirIfNeeded(dir + "/models");
 
   Scene sc;
   buildTemplateScene(tmpl, sc);

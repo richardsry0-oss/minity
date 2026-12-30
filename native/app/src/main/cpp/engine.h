@@ -1,6 +1,8 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <map>
+#include <cstdint>
 #include <android/asset_manager.h>
 
 struct Obj {
@@ -116,17 +118,32 @@ void saveSettings(const std::string& path, const Settings& s);
 // renderer.cpp
 unsigned linkProgram(const char* vs, const char* fs);
 
-struct Mesh { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; };
+struct Mesh { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; bool idx32 = false; };
+
+// glb.cpp: glTF 2.0 binary loader (9 floats per vertex: pos xyz, normal xyz, color rgb; normalized to [-0.5, 0.5]^3)
+struct MeshData {
+  std::vector<float> verts;
+  std::vector<uint32_t> idxs;
+  float size[3] = {1, 1, 1};
+};
+bool loadGlb(const std::string& path, MeshData& out, std::string& err);
+bool convertModelToGlb(const std::string& srcPath, const std::string& dstPath, std::string& err);
 
 struct Renderer {
   bool init();
   // w, h = whole screen; vr = {x, y, width, height} of the Scene view inside it (pixels, top-left origin)
   void draw(const Scene& sc, const Camera& cam, int w, int h, const float* vr, const Settings& st,
             const PlayerPose& pose, const GizmoView& gz);
+  void setModelsDir(const std::string& dir);
+  void clearModels();
+  const Mesh* modelMesh(const std::string& name);
   void ensureScene(int w, int h);
   void ensureShadow(int size);
   unsigned objProg = 0, skyProg = 0, depthProg = 0, presentProg = 0, gizmoProg = 0;
   Mesh cube, sphere, capsule;
+  std::string modelsDir;
+  std::map<std::string, Mesh> modelCache;
+  std::map<std::string, bool> modelFailed;
   unsigned sceneFbo = 0, sceneTex = 0, sceneDepth = 0;
   int fbW = 0, fbH = 0;
   unsigned shadowFbo = 0, shadowTex = 0;
@@ -205,7 +222,7 @@ struct CodeEditor {
 
 // ui.cpp + editorui.cpp: the touch UI, drawn with OpenGL. Play mode = joystick and buttons over the game.
 // Edit mode = a Unity-style editor: menu bar, toolbar, Hierarchy, Scene, Inspector, Project / Console, status bar.
-enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER, CMD_START_SCREEN, CMD_EXIT_SAVE, CMD_EXIT_DISCARD };
+enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER, CMD_START_SCREEN, CMD_EXIT_SAVE, CMD_EXIT_DISCARD, CMD_IMPORT, CMD_SPAWN_MODEL };
 
 struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // round hold-button (x, y, radius)
 
@@ -227,6 +244,9 @@ std::string expDir(const std::string& rootDir, const std::string& id);
 std::string expLevelPath(const std::string& rootDir, const std::string& id);
 std::string expSettingsPath(const std::string& rootDir, const std::string& id);
 std::string expScriptsDir(const std::string& rootDir, const std::string& id);
+std::string expModelsDir(const std::string& rootDir, const std::string& id);
+std::vector<std::string> listModels(const std::string& modelsDir);
+bool importAssetFile(const std::string& srcPath, const std::string& dstDir, const std::string& displayName, std::string& outName);
 void migrateLegacyProject(AAssetManager* am, const std::string& rootDir);
 std::vector<ExpInfo> listExperiences(const std::string& rootDir);
 bool createExperience(const std::string& rootDir, const std::string& name, int tmpl, std::string& outId, std::string& err);
@@ -296,6 +316,9 @@ struct UI {
   Settings def;
   std::string savePath;
   std::string expTitle;         // active experience display name for the menu bar
+  std::string modelsDir;        // active experience models/ folder (.glb)
+  std::string spawnModel;       // model filename requested by CMD_SPAWN_MODEL
+  std::vector<std::string> modelNames;
   bool open = false;            // Project Settings panel
   bool exitPrompt = false;      // Save / Don't Save / Cancel modal for File > Start Screen
   bool edit = false;            // editor mode (false = playing)

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <cmath>
 #include <cstdio>
+#include <unistd.h>
 #include "engine.h"
 
 #ifndef EGL_OPENGL_ES3_BIT
@@ -211,6 +212,11 @@ static void loadExperience(const std::string& id) {
   S.ui.ed.status.clear();
   S.ui.ed.refreshList();
 
+  std::string modDir = expModelsDir(S.rootDir, id);
+  S.ui.modelsDir = modDir;
+  S.ui.modelNames = listModels(modDir);
+  S.ren.setModelsDir(modDir);
+
   loadExperienceLevel(S.am, S.levelPath, S.scene);
   S.savedScene = serializeLevel(S.scene);
   reloadZyo(S.am);
@@ -289,6 +295,39 @@ static void goToStartScreen() {
   S.ui.start.statusErr = false;
 }
 
+static bool callActivity(android_app* app, const char* method);
+
+static void spawnGlbModel(const std::string& fileName) {
+  MeshData md;
+  std::string err;
+  if (!loadGlb(S.ui.modelsDir + "/" + fileName, md, err)) {
+    std::string msg = "GLB " + fileName + ": " + err;
+    S.ui.log(msg, 2);
+    S.ui.notify("BAD GLB FILE", 3.f, false);
+    return;
+  }
+  float maxDim = std::max(md.size[0], std::max(md.size[1], md.size[2]));
+  float fit = maxDim > 6.f ? (6.f / maxDim) : (maxDim < 0.25f ? (1.f / std::max(maxDim, 1e-4f)) : 1.f);
+  std::string stem = fileName;
+  size_t dot = stem.rfind('.');
+  if (dot != std::string::npos) stem = stem.substr(0, dot);
+  if (stem.empty()) stem = "model";
+
+  Obj o;
+  o.type = "glb:" + fileName;
+  o.name = uniqName(stem);
+  o.pos[0] = roundf((S.fcam.x - sinf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
+  o.pos[1] = 0.f;
+  o.pos[2] = roundf((S.fcam.z - cosf(S.fcam.yaw) * 5.f) * 10.f) / 10.f;
+  o.scl[0] = std::max(0.1f, md.size[0] * fit);
+  o.scl[1] = std::max(0.1f, md.size[1] * fit);
+  o.scl[2] = std::max(0.1f, md.size[2] * fit);
+  o.col[0] = o.col[1] = o.col[2] = 1.f;  // white tint keeps baked .glb colors true
+  S.scene.objs.push_back(o);
+  S.sel = (int)S.scene.objs.size() - 1;
+  S.ui.notify(("ADDED " + o.name).c_str());
+}
+
 static void handleCmd(int cmd) {
   auto& objs = S.scene.objs;
   if (cmd == CMD_ADD_CUBE || cmd == CMD_ADD_SPHERE) {
@@ -363,6 +402,14 @@ static void handleCmd(int cmd) {
     }
   } else if (cmd == CMD_EXIT_DISCARD) {
     goToStartScreen();
+  } else if (cmd == CMD_IMPORT) {
+    if (S.activeExpId.empty()) S.ui.notify("OPEN AN EXPERIENCE FIRST");
+    else if (!callActivity(S.app, "openImportPicker")) S.ui.notify("IMPORT UNAVAILABLE");
+  } else if (cmd == CMD_SPAWN_MODEL) {
+    if (!S.ui.spawnModel.empty()) {
+      spawnGlbModel(S.ui.spawnModel);
+      S.ui.spawnModel.clear();
+    }
   }
 }
 
@@ -515,6 +562,106 @@ extern "C" JNIEXPORT void JNICALL Java_com_minity_engine_MinityActivity_nativeOn
   if (!c) return;
   { std::lock_guard<std::mutex> lock(g_textMx); g_typed += c; }
   env->ReleaseStringUTFChars(s, c);
+}
+
+struct PendingImport { std::string kind, srcPath, name; };
+static std::mutex g_impMx;
+static std::vector<PendingImport> g_impFiles;
+static bool g_impDone = false;
+static std::string g_impErr;
+
+extern "C" JNIEXPORT void JNICALL Java_com_minity_engine_MinityActivity_nativeOnImportFile(
+    JNIEnv* env, jclass, jstring kind, jstring srcPath, jstring displayName) {
+  auto jstr = [&](jstring js) {
+    if (!js) return std::string();
+    const char* c = env->GetStringUTFChars(js, nullptr);
+    if (!c) return std::string();
+    std::string r(c);
+    env->ReleaseStringUTFChars(js, c);
+    return r;
+  };
+  PendingImport pi{jstr(kind), jstr(srcPath), jstr(displayName)};
+  std::lock_guard<std::mutex> lock(g_impMx);
+  g_impFiles.push_back(std::move(pi));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_minity_engine_MinityActivity_nativeOnImportDone(
+    JNIEnv* env, jclass, jint, jstring err) {
+  std::string msg;
+  if (err) {
+    const char* c = env->GetStringUTFChars(err, nullptr);
+    if (c) { msg = c; env->ReleaseStringUTFChars(err, c); }
+  }
+  std::lock_guard<std::mutex> lock(g_impMx);
+  g_impDone = true;
+  if (!msg.empty()) g_impErr = msg;
+}
+
+static void processPendingImports() {
+  std::vector<PendingImport> batch;
+  bool done = false;
+  std::string err;
+  {
+    std::lock_guard<std::mutex> lock(g_impMx);
+    if (g_impFiles.empty() && !g_impDone) return;
+    batch.swap(g_impFiles);
+    done = g_impDone;
+    g_impDone = false;
+    err.swap(g_impErr);
+  }
+  int glbOk = 0, zyoOk = 0;
+  std::string firstGlb;
+  for (const PendingImport& pi : batch) {
+    if (S.activeExpId.empty()) { unlink(pi.srcPath.c_str()); continue; }
+    std::string outName;
+    if (pi.kind == "glb") {
+      MeshData md;
+      std::string gerr;
+      if (!loadGlb(pi.srcPath, md, gerr)) {
+        S.ui.log("IMPORT FAILED " + pi.name + ": " + gerr, 2);
+      } else if (importAssetFile(pi.srcPath, S.ui.modelsDir, pi.name, outName)) {
+        glbOk++;
+        if (firstGlb.empty()) firstGlb = outName;
+      } else {
+        S.ui.log("IMPORT FAILED " + pi.name + ": could not save file", 2);
+      }
+    } else if (pi.kind == "model") {
+      std::string converted = pi.srcPath + ".converted.glb";
+      std::string merr;
+      size_t dot = pi.name.rfind('.');
+      std::string glbName = (dot == std::string::npos ? pi.name : pi.name.substr(0, dot)) + ".glb";
+      if (convertModelToGlb(pi.srcPath, converted, merr)) {
+        if (importAssetFile(converted, S.ui.modelsDir, glbName, outName)) {
+          glbOk++;
+          if (firstGlb.empty()) firstGlb = outName;
+        } else S.ui.log("IMPORT FAILED " + pi.name + ": could not save converted model", 2);
+      } else S.ui.log("IMPORT FAILED " + pi.name + ": " + merr, 2);
+      unlink(converted.c_str());
+    } else if (pi.kind == "zyo") {
+      if (importAssetFile(pi.srcPath, expScriptsDir(S.rootDir, S.activeExpId), pi.name, outName)) {
+        zyoOk++;
+      } else {
+        S.ui.log("IMPORT FAILED " + pi.name + ": could not save script", 2);
+      }
+    }
+    unlink(pi.srcPath.c_str());
+  }
+  if (glbOk > 0 || zyoOk > 0) {
+    S.ui.modelNames = listModels(S.ui.modelsDir);
+    S.ui.ed.refreshList();
+    if (zyoOk > 0) { reloadZyo(S.am); drainZyoErrors(false); }
+    S.ui.bottomTab = 0;
+    if (S.ui.sheet) S.ui.sheetTab = 2;
+    if (!firstGlb.empty()) spawnGlbModel(firstGlb);
+    std::string summary = "IMPORTED";
+    if (glbOk > 0) summary += " " + std::to_string(glbOk) + " GLB";
+    if (zyoOk > 0) summary += (glbOk > 0 ? "," : "") + std::string(" ") + std::to_string(zyoOk) + " ZYO";
+    S.ui.notify(summary.c_str(), 3.f);
+  }
+  if (done && !err.empty()) {
+    S.ui.log(err, 2);
+    S.ui.notify(err.c_str(), 4.f, false);
+  }
 }
 
 // ask MinityActivity to show / hide the phone's keyboard; false if that did not work
@@ -719,6 +866,7 @@ void android_main(android_app* app) {
       if (!S.ui.start.openId.empty()) loadExperience(S.ui.start.openId);
     }
     if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    processPendingImports();
     applyKbReq(S.ui.start.kbReq);
     applyKbReq(S.ui.ed.kbReq);
     {   // what you typed on the phone keyboard goes into the active text box

@@ -18,14 +18,17 @@ Quality qualityInfo(int q) {
 static const char* OBJ_VS = R"(#version 300 es
 layout(location=0) in vec3 aP;
 layout(location=1) in vec3 aN;
+layout(location=2) in vec3 aC;
 uniform mat4 uVP;
 uniform mat4 uM;
 out vec3 vN;
 out vec3 vW;
+out vec3 vC;
 void main() {
   vec4 w = uM * vec4(aP, 1.0);
   vW = w.xyz;
   vN = mat3(uM) * aN;
+  vC = aC;
   gl_Position = uVP * w;
 }
 )";
@@ -35,6 +38,7 @@ precision highp float;
 precision highp sampler2DShadow;
 in vec3 vN;
 in vec3 vW;
+in vec3 vC;
 uniform vec3 uCol;
 uniform vec3 uSun;
 uniform vec3 uCam;
@@ -68,7 +72,7 @@ float shadowAt(vec3 wp, float ndl) {
 
 void main() {
   vec3 n = normalize(vN);
-  vec3 albedo = pow(uCol, vec3(2.2));
+  vec3 albedo = pow(uCol * vC, vec3(2.2));
   float d = max(dot(n, uSun), 0.0);
   float sh = (d > 0.0) ? shadowAt(vW + n * 0.04, d) : 1.0;
   vec3 amb = mix(vec3(0.05, 0.05, 0.04), vec3(0.14, 0.2, 0.34), n.y * 0.5 + 0.5);
@@ -378,10 +382,65 @@ void Renderer::ensureShadow(int size) {
   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("shadow fbo incomplete");
 }
 
+static Mesh makeMeshGlb(const MeshData& md) {
+  Mesh m;
+  glGenVertexArrays(1, &m.vao);
+  glBindVertexArray(m.vao);
+  glGenBuffers(1, &m.vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+  glBufferData(GL_ARRAY_BUFFER, md.verts.size() * sizeof(float), md.verts.data(), GL_STATIC_DRAW);
+  glGenBuffers(1, &m.ibo);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, md.idxs.size() * sizeof(uint32_t), md.idxs.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, (void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 36, (void*)12);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 36, (void*)24);
+  m.count = (int)md.idxs.size();
+  m.idx32 = true;
+  glBindVertexArray(0);
+  return m;
+}
+
+void Renderer::clearModels() {
+  for (auto& kv : modelCache) {
+    if (kv.second.vao) glDeleteVertexArrays(1, &kv.second.vao);
+    if (kv.second.vbo) glDeleteBuffers(1, &kv.second.vbo);
+    if (kv.second.ibo) glDeleteBuffers(1, &kv.second.ibo);
+  }
+  modelCache.clear();
+  modelFailed.clear();
+}
+
+void Renderer::setModelsDir(const std::string& dir) {
+  if (dir == modelsDir) return;
+  clearModels();
+  modelsDir = dir;
+}
+
+const Mesh* Renderer::modelMesh(const std::string& name) {
+  auto it = modelCache.find(name);
+  if (it != modelCache.end()) return &it->second;
+  if (modelFailed.count(name) || modelsDir.empty()) return nullptr;
+  MeshData md;
+  std::string err;
+  if (!loadGlb(modelsDir + "/" + name, md, err)) {
+    LOGE("glb %s: %s", name.c_str(), err.c_str());
+    modelFailed[name] = true;
+    return nullptr;
+  }
+  modelCache[name] = makeMeshGlb(md);
+  return &modelCache[name];
+}
+
 bool Renderer::init() {
   // (re)create everything: old GL handles died with the old context
   sceneFbo = sceneTex = sceneDepth = 0; fbW = fbH = 0;
   shadowFbo = shadowTex = 0; shadowSize = 0;
+  modelCache.clear();
+  modelFailed.clear();
   objProg = linkProgram(OBJ_VS, OBJ_FS);
   skyProg = linkProgram(SKY_VS, SKY_FS);
   depthProg = linkProgram(DEPTH_VS, DEPTH_FS);
@@ -404,7 +463,13 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const floa
   const bool useSh = q.shadowSize > 0 && shadowFbo != 0;
 
   auto U = [](unsigned p, const char* n) { return glGetUniformLocation(p, n); };
-  auto meshFor = [&](const Obj& o) -> const Mesh& { return o.type == "sphere" ? sphere : cube; };
+  auto meshFor = [&](const Obj& o) -> const Mesh& {
+    if (o.type == "sphere") return sphere;
+    if (o.type.compare(0, 4, "glb:") == 0) {
+      if (const Mesh* gm = modelMesh(o.type.substr(4))) return *gm;
+    }
+    return cube;
+  };
 
   // sun direction
   float elv = std::min(85.f, std::max(2.f, st.sunElev));
@@ -487,7 +552,7 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const floa
     for (const Item& it : items) {
       glUniformMatrix4fv(dM, 1, GL_FALSE, it.M);
       glBindVertexArray(it.m->vao);
-      glDrawElements(GL_TRIANGLES, it.m->count, GL_UNSIGNED_SHORT, 0);
+      glDrawElements(GL_TRIANGLES, it.m->count, it.m->idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, 0);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
   }
@@ -526,6 +591,7 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const floa
   glUniform1i(U(objProg, "uShadow"), 0);
 
   GLint oM = U(objProg, "uM"), oC = U(objProg, "uCol");
+  glVertexAttrib3f(2, 1.f, 1.f, 1.f);  // default white color for meshes without vertex colors
   if (sc.showGround) {
     // ground follows the camera
     modelM(M, cam.x, -0.1f, cam.z, 400, 0.2f, 400);
@@ -539,7 +605,7 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const floa
     glUniformMatrix4fv(oM, 1, GL_FALSE, it.M);
     glUniform3fv(oC, 1, it.col);
     glBindVertexArray(it.m->vao);
-    glDrawElements(GL_TRIANGLES, it.m->count, GL_UNSIGNED_SHORT, 0);
+    glDrawElements(GL_TRIANGLES, it.m->count, it.m->idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, 0);
   }
 
   // ---- editor gizmo: outline + arrows, drawn on top of everything ----

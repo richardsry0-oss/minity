@@ -7,7 +7,7 @@
 #include <cstring>
 
 enum {
-  M_SAVE = 100, M_REVERT, M_SETTINGS, M_CODE, M_HOME, M_DUP, M_DEL, M_FRAME, M_PLAYER, M_NEWSERVER, M_NEWCLIENT, M_NEWTABLE,
+  M_SAVE = 100, M_REVERT, M_SETTINGS, M_CODE, M_HOME, M_DUP, M_DEL, M_FRAME, M_PLAYER, M_NEWSERVER, M_NEWCLIENT, M_NEWTABLE, M_IMPORT,
   M_PROJECT, M_CUBE, M_SPHERE, M_HIER, M_INSP, M_CONSOLE, M_STATUS, M_HIDE
 };
 
@@ -210,7 +210,7 @@ void UI::openDrop(int which, const Rc& anchor, Settings& s, Scene& sc, int sel) 
   switch (which) {
     case 0: add("Save Scene", M_SAVE); add("Revert Scene", M_REVERT); add("Project Settings", M_SETTINGS); add("Script Editor", M_CODE); add("Start Screen", M_HOME); break;
     case 1: add("Duplicate", M_DUP, has); add("Delete", M_DEL, has); add("Frame Selected", M_FRAME, any); add("Select Test Player", M_PLAYER); break;
-    case 2: add("Create ServerScript", M_NEWSERVER); add("Create ClientScript", M_NEWCLIENT);
+    case 2: add("Import (.glb / .obj / .fbx / .zip)", M_IMPORT); add("Create ServerScript", M_NEWSERVER); add("Create ClientScript", M_NEWCLIENT);
             add("Create ControlTablescript", M_NEWTABLE); add("Show Project", M_PROJECT); break;
     case 3: add("3D Object > Cube", M_CUBE); add("3D Object > Sphere", M_SPHERE); add("Frame Selected", M_FRAME, any); break;
     case 4: add("Hierarchy", M_HIER, true, sheet ? sheetTab == 0 : showHier); add("Inspector", M_INSP, true, sheet ? sheetTab == 1 : showInsp);
@@ -336,7 +336,8 @@ void UI::menuAction(int id, Settings& s, Scene& sc, int& sel) {
     case M_SPHERE: cmd = CMD_ADD_SPHERE; break;
     case M_HIER: if (sheet) sheetTab = sheetTab == 0 ? -1 : 0; else showHier = !showHier; break;
     case M_INSP: if (sheet) sheetTab = sheetTab == 1 ? -1 : 1; else showInsp = !showInsp; break;
-    case M_PROJECT: bottomTab = 0; if (sheet) sheetTab = 2; ed.refreshList(); break;
+    case M_IMPORT: cmd = CMD_IMPORT; break;
+    case M_PROJECT: bottomTab = 0; if (sheet) sheetTab = 2; ed.refreshList(); modelNames = listModels(modelsDir); break;
     case M_CONSOLE: bottomTab = 1; if (sheet) sheetTab = 3; break;
     case M_STATUS: s.hideStatus = s.hideStatus ? 0 : 1; dirty = true; break;
     case M_HIDE: s.hideHud = 1; dirty = true; break;
@@ -351,9 +352,16 @@ void UI::applyListPick(Scene& sc, int& sel) {
     if (pickRow == 1) sel = -2;                                   // the test player
     else if (pickRow >= 2 && pickRow - 2 < (int)sc.objs.size()) sel = pickRow - 2;
   } else if (pickWhich == 2) {
-    if (pickRow >= 1 && pickRow - 1 < (int)ed.fileNames.size()) {
+    const int nScr = (int)ed.fileNames.size();
+    if (pickRow >= 1 && pickRow - 1 < nScr) {
       const std::string name = ed.fileNames[pickRow - 1];
       openCode(*this, name);
+    } else {
+      int mi = pickRow - (nScr + 2);
+      if (mi >= 0 && mi < (int)modelNames.size()) {
+        spawnModel = modelNames[mi];
+        cmd = CMD_SPAWN_MODEL;
+      }
     }
   }
 }
@@ -393,7 +401,7 @@ void UI::docksFrame(Settings& s, Scene& sc, int& sel, int w, int h) {
       Rc r{tabsR.x + i * tw + 2, tabsR.y + 3, tw - 4, tabsR.h - 6};
       if (button(r, T[i], sheetTab == i)) {
         sheetTab = sheetTab == i ? -1 : i;
-        if (i == 2) ed.refreshList();
+        if (i == 2) { ed.refreshList(); modelNames = listModels(modelsDir); }
       }
     }
   }
@@ -573,7 +581,11 @@ void UI::inspectorPanel(const Rc& r, Settings& s, Scene& sc, int sel) {
     if (fits(ih)) {
       label("Mesh");
       Rc b{x0 + labelW, y, iw - labelW, ih};
-      if (button(b, o->type == "sphere" ? "Sphere" : "Cube")) o->type = o->type == "sphere" ? "cube" : "sphere";
+      if (o->type.compare(0, 4, "glb:") == 0) {
+        button(b, o->type.substr(4).c_str(), false, nullptr, false);
+      } else if (button(b, o->type == "sphere" ? "Sphere" : "Cube")) {
+        o->type = o->type == "sphere" ? "cube" : "sphere";
+      }
       y += ih + sp;
     }
     color(o->col);
@@ -606,7 +618,7 @@ void UI::bottomDock(const Rc& r) {
     Rc t{x, r.y, dTW(T[i], fc.fs) + 2 * fc.cw, fc.rr};
     if (bottomTab == i) { dRect(v, t.x, t.y, t.w, t.h, uc::panel); dRect(v, t.x, t.y, t.w, 3, uc::sel); }
     dText(v, t.x + fc.cw, t.y + (fc.rr - fc.ch) / 2, T[i], fc.fs, bottomTab == i ? uc::text : uc::dim);
-    if (fc.press && hitq(t)) { bottomTab = i; if (i == 0) ed.refreshList(); }
+    if (fc.press && hitq(t)) { bottomTab = i; if (i == 0) { ed.refreshList(); modelNames = listModels(modelsDir); } }
     x += t.w;
   }
   Rc c{r.x, r.y + fc.rr, r.w, r.h - fc.rr};
@@ -614,29 +626,51 @@ void UI::bottomDock(const Rc& r) {
 }
 
 void UI::projectPanel(const Rc& c) {
-  if (--projTimer <= 0) { ed.refreshList(); projTimer = 120; }
-  const int rows = (int)ed.fileNames.size() + 1;
+  if (--projTimer <= 0) { ed.refreshList(); modelNames = listModels(modelsDir); projTimer = 120; }
+  const int nScr = (int)ed.fileNames.size();
+  const int nMod = (int)modelNames.size();
+  const int rows = 1 + nScr + 1 + nMod;
   listArea(2, c, rows * fc.rr);
+  const float FOLDER[4] = {0.78f, 0.66f, 0.38f, 1};
+  const float impW = dTW("Import", fc.fs) + 2 * fc.pad;
   for (int i = 0; i < rows; i++) {
     const float y = c.y + i * fc.rr - scroll[2];
     if (y < c.y - 0.5f || y + fc.rr > c.y + c.h + 0.5f) continue;
     const float ty = y + (fc.rr - fc.ch) / 2;
-    const float FOLDER[4] = {0.78f, 0.66f, 0.38f, 1};
     if (i == 0) {
       const float ix = c.x + fc.cw, is = fc.ch * 0.7f;
       dRect(v, ix, y + (fc.rr - is) / 2, is * 0.5f, is * 0.25f, FOLDER);
       dRect(v, ix, y + (fc.rr - is) / 2 + is * 0.2f, is * 1.2f, is * 0.75f, FOLDER);
-      dText(v, ix + is * 1.2f + fc.cw, ty, "Assets > Scripts", fc.fs, uc::dim);
+      dTextClip(v, ix + is * 1.2f + fc.cw, ty, "Assets > Scripts", fc.fs, uc::dim, c.w - impW - 6 * fc.cw);
+      Rc imp{c.x + c.w - impW - fc.gap, y + 3, impW, fc.rr - 6};
+      if (button(imp, "Import", true, uc::sel)) { cmd = CMD_IMPORT; listPressing = false; }
       continue;
     }
-    if (i % 2 == 0) dRect(v, c.x, y, c.w, fc.rr, uc::alt);
-    const std::string& kind = (i - 1 < (int)ed.fileKind.size()) ? ed.fileKind[i - 1] : std::string("SCRIPT");
-    const float* col = kind == "SERVER" ? uc::axY : kind == "CLIENT" ? uc::axZ : kind == "TABLE" ? uc::warn : uc::dim;
-    const float ix = c.x + 3 * fc.cw, iw2 = fc.ch * 0.65f, ih2 = fc.ch * 0.8f, iy = y + (fc.rr - ih2) / 2;
-    dRect(v, ix, iy, iw2, ih2, uc::text);          // little script page
-    dRect(v, ix + 3, iy + ih2 * 0.45f, iw2 - 6, ih2 * 0.45f, col);
-    const float nx = ix + iw2 + fc.cw;
-    dTextClip(v, nx, ty, ed.fileNames[i - 1].c_str(), fc.fs, uc::text, c.x + c.w - nx);
+    if (i <= nScr) {
+      if (i % 2 == 0) dRect(v, c.x, y, c.w, fc.rr, uc::alt);
+      const std::string& kind = (i - 1 < (int)ed.fileKind.size()) ? ed.fileKind[i - 1] : std::string("SCRIPT");
+      const float* col = kind == "SERVER" ? uc::axY : kind == "CLIENT" ? uc::axZ : kind == "TABLE" ? uc::warn : uc::dim;
+      const float ix = c.x + 3 * fc.cw, iw2 = fc.ch * 0.65f, ih2 = fc.ch * 0.8f, iy = y + (fc.rr - ih2) / 2;
+      dRect(v, ix, iy, iw2, ih2, uc::text);          // little script page
+      dRect(v, ix + 3, iy + ih2 * 0.45f, iw2 - 6, ih2 * 0.45f, col);
+      const float nx = ix + iw2 + fc.cw;
+      dTextClip(v, nx, ty, ed.fileNames[i - 1].c_str(), fc.fs, uc::text, c.x + c.w - nx);
+      continue;
+    }
+    if (i == nScr + 1) {
+      const float ix = c.x + fc.cw, is = fc.ch * 0.7f;
+      dRect(v, ix, y + (fc.rr - is) / 2, is * 0.5f, is * 0.25f, FOLDER);
+      dRect(v, ix, y + (fc.rr - is) / 2 + is * 0.2f, is * 1.2f, is * 0.75f, FOLDER);
+      dTextClip(v, ix + is * 1.2f + fc.cw, ty, "Assets > Models (.glb, .obj, .fbx)", fc.fs, uc::dim, c.w - 5 * fc.cw);
+      continue;
+    }
+    int mi = i - (nScr + 2);
+    if (mi % 2 == 1) dRect(v, c.x, y, c.w, fc.rr, uc::alt);
+    const float ix = c.x + 3 * fc.cw, is = fc.ch * 0.65f, iy = y + (fc.rr - is) / 2;
+    dRect(v, ix, iy, is, is, uc::axZ);
+    dOutline(v, ix, iy, is, is, 2, uc::white);
+    const float nx = ix + is + fc.cw;
+    dTextClip(v, nx, ty, modelNames[mi].c_str(), fc.fs, uc::text, c.x + c.w - nx);
   }
 }
 
