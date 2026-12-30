@@ -86,8 +86,24 @@ PC / laptop (mouse):
 ## Logic
     If Health <= 0 Then ... ElseIf ... Then ... Else ... End
     Repeat 5 ... End
+    LoopWhile Health > 0 ... End
+    Count Stage From 1 To 5 ... End
     Return
 Operators: `+ - * / %`  `..` (join text)  `== ~= < > <= >=`  `And Or Not`
+
+## Recipes
+Recipes are ZyoSlashX routines. Give them named inputs and use `Answer` to send a result back:
+
+    Recipe Damage(level, bonus)
+        Answer level * 5 + bonus
+    End
+
+    Call Total = Damage(3, 2)
+    Print(Total)                 -- 17
+
+`Recipe` and `Answer` work alongside `GameGetFunction` event handlers. `LoopWhile` repeats while
+its condition is true. `Count name From first To last` visits both ends, stepping by one (or minus one
+when counting down). Existing scripts using `Call`, `Repeat`, `Return`, and event handlers still work.
 
 ## Built-in functions
 `Print(...)` `Message(...)` show text on screen. `Random(a,b)` `RandomInt(a,b)` `Sin(deg)` `Cos(deg)`

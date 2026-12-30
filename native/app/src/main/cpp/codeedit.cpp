@@ -30,7 +30,7 @@ enum { C_TXT = 0, C_KEY, C_STR, C_COM, C_NUM, C_BUILT };
 
 static void highlight(const std::string& s, std::vector<unsigned char>& cls) {
   static const char* KEY[] = {"call", "callfunction", "gamegetfunction", "if", "then", "else", "elseif", "end",
-                              "repeat", "return", "and", "or", "not", "true", "false", "nil", "createobject",
+                              "repeat", "loopwhile", "count", "from", "to", "recipe", "answer", "return", "and", "or", "not", "true", "false", "nil", "createobject",
                               "controltablescript", "serverscript", "clientscript"};
   static const char* BUILT[] = {"player", "world", "hit", "time", "deltatime", "pi", "print", "message", "random",
                                 "randomint", "sin", "cos", "abs", "floor", "ceil", "round", "sqrt", "min", "max",
@@ -264,7 +264,8 @@ void CodeEditor::enter() {
   std::string first = lowerS(before.substr(ind));
   size_t sp = first.find_first_of(" (:");
   std::string kw = first.substr(0, sp);
-  if (kw == "gamegetfunction" || kw == "if" || kw == "elseif" || kw == "else" || kw == "repeat") ind += 4;
+  if (kw == "gamegetfunction" || kw == "recipe" || kw == "if" || kw == "elseif" || kw == "else" ||
+      kw == "repeat" || kw == "loopwhile" || kw == "count") ind += 4;
   cur = before;
   lines.insert(lines.begin() + cl + 1, std::string(ind, ' ') + after);
   cl++;

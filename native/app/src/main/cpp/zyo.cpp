@@ -5,6 +5,9 @@
 //   B.Parent = World                          put it in the game
 //   Call Block = World:GameFindChild("Block") find an object
 //   CallFunction Print("hi")                  run a function once
+//   Recipe Add(a, b) ... Answer a + b ... End   a reusable routine with inputs and a result
+//   Count i From 1 To 5 ... End                a counted loop
+//   LoopWhile ready ... End                    a condition loop
 //   GameGetFunction:LoopOne ... End           runs once when PLAY starts
 //   GameGetFunction:Loop ... End              runs every frame
 //   GameGetFunction:Touched ... End           runs when the player touches a block (Hit)
@@ -145,7 +148,7 @@ struct Expr {
 };
 
 struct Stmt {
-  enum K { DECL, ASSIGN, CALLFN, IF, REPEAT, RETURN, EXPR } k = EXPR;
+  enum K { DECL, ASSIGN, CALLFN, IF, REPEAT, LOOPWHILE, COUNT, RETURN, EXPR } k = EXPR;
   int line = 0;
   std::string name;
   EP target, e;
@@ -160,7 +163,8 @@ struct ZScript {
   bool isTable = false, dead = false;
   int kind = 0;                      // 0 plain script, 1 ServerScript, 2 ClientScript
   std::vector<SP> top;
-  std::map<std::string, std::vector<SP>> funcs;   // lowercase name -> body
+  struct FunctionDef { std::vector<std::string> params; std::vector<SP> body; };
+  std::map<std::string, FunctionDef> funcs;       // lowercase name -> routine or event
   std::map<std::string, Value> vars;
 };
 
@@ -181,7 +185,7 @@ struct Parser {
   void skipNL() { while (cur().k == Tok::NL) p++; }
   static bool reserved(const std::string& w) {
     static const char* R[] = {"call", "callfunction", "gamegetfunction", "end", "if", "then", "else", "elseif",
-                              "repeat", "return", "and", "or", "not"};
+                              "repeat", "return", "recipe", "answer", "loopwhile", "count", "from", "to", "and", "or", "not"};
     for (const char* r : R) if (w == r) return true;
     return false;
   }
@@ -355,8 +359,26 @@ struct Parser {
       s->body = block();
       expectEnd();
       s->k = Stmt::REPEAT;
-    } else if (isKw("return")) {
+    } else if (isKw("loopwhile")) {
       p++;
+      s->e = expr();
+      s->body = block();
+      expectEnd();
+      s->k = Stmt::LOOPWHILE;
+    } else if (isKw("count")) {
+      p++;
+      if (cur().k != Tok::ID) fail("Count needs a counter name, like Count i From 1 To 5");
+      s->name = cur().s; p++;
+      if (!isKw("from")) fail("Count needs From before its first number");
+      p++; s->args.push_back(expr());
+      if (!isKw("to")) fail("Count needs To before its last number");
+      p++; s->args.push_back(expr());
+      s->body = block();
+      expectEnd();
+      s->k = Stmt::COUNT;
+    } else if (isKw("return") || isKw("answer")) {
+      p++;
+      if (cur().k != Tok::NL && cur().k != Tok::END) s->e = expr();
       s->k = Stmt::RETURN;
     } else {
       EP e = postfix();
@@ -396,7 +418,28 @@ struct Parser {
         if (cur().k != Tok::NL) fail("put the code on the next line" + near());
         std::vector<SP> body = block();
         expectEnd();
-        z.funcs[name] = body;
+        z.funcs[name] = ZScript::FunctionDef{{}, body};
+      } else if (isKw("recipe")) {
+        p++;
+        if (cur().k != Tok::ID) fail("Recipe needs a name");
+        std::string name = lower(cur().s); p++;
+        expectSym("(");
+        std::vector<std::string> params;
+        if (!isSym(")")) {
+          for (;;) {
+            if (cur().k != Tok::ID || reserved(lower(cur().s))) fail("Recipe parameters need simple names");
+            std::string param = cur().s;
+            for (const std::string& old : params) if (old == param) fail("Recipe parameter names must be unique");
+            params.push_back(param); p++;
+            if (!isSym(",")) break;
+            p++;
+          }
+        }
+        expectSym(")");
+        if (cur().k != Tok::NL) fail("put the Recipe body on the next line" + near());
+        std::vector<SP> body = block();
+        expectEnd();
+        z.funcs[name] = ZScript::FunctionDef{params, body};
       } else {
         z.top.push_back(stmt());
       }
@@ -429,6 +472,8 @@ struct Env {
   ZScript* z;
   std::map<std::string, Value>* loc;   // function locals (null at top level)
   bool table;                          // running a ControlTablescript
+  bool returned = false;
+  Value returnValue;
 };
 
 static std::map<std::string, Value>& scriptVars(Env& e) { return e.table ? g_table : e.z->vars; }
@@ -567,7 +612,7 @@ static void setProp(const Value& o, const std::string& nameRaw, const Value& v, 
 
 // ------------------------------------------------------------ evaluation
 static Value eval(const EP& e, Env& env);
-static void runFunc(ZScript& z, const std::vector<SP>& body);
+static Value runFunc(ZScript& z, const ZScript::FunctionDef& fn, const std::vector<Value>& args, int line);
 
 static bool lookupVar(Env& env, const std::string& name, Value& out) {
   if (env.loc) { auto it = env.loc->find(name); if (it != env.loc->end()) { out = it->second; return true; } }
@@ -651,7 +696,11 @@ static Value callMethod(const Value& o, const std::string& nameRaw, const std::v
 static Value callNamed(const std::string& nameRaw, const std::vector<Value>& a, Env& env, int line) {
   std::string name = lower(nameRaw);
   auto it = env.z->funcs.find(name);
-  if (it != env.z->funcs.end()) { runFunc(*env.z, it->second); return Value(); }   // your own GameGetFunction
+  if (it != env.z->funcs.end()) {
+    if (a.size() != it->second.params.size())
+      throw ZErr{line, nameRaw + " needs " + std::to_string(it->second.params.size()) + " values"};
+    return runFunc(*env.z, it->second, a, line);
+  }
   auto num = [&](size_t i) { if (i >= a.size()) throw ZErr{line, nameRaw + " needs more values"}; return needNum(a[i], line, nameRaw.c_str()); };
   if (name == "print" || name == "message") { say(a); return Value(); }
   if (name == "fireserver" || name == "fireclient") {   // ClientScript <-> ServerScript messages
@@ -783,7 +832,27 @@ static Flow exec(const SP& s, Env& env) {
       for (int i = 0; i < n; i++) if (execBlock(s->body, env) == F_RETURN) return F_RETURN;
       break;
     }
-    case Stmt::RETURN: return F_RETURN;
+    case Stmt::LOOPWHILE:
+      while (truthy(eval(s->e, env))) {
+        if (++g_steps > 200000) throw ZErr{s->line, "LoopWhile ran too long. Check that its condition can become false."};
+        if (execBlock(s->body, env) == F_RETURN) return F_RETURN;
+      }
+      break;
+    case Stmt::COUNT: {
+      double first = needNum(eval(s->args[0], env), s->line, "Count From");
+      double last = needNum(eval(s->args[1], env), s->line, "Count To");
+      double step = first <= last ? 1.0 : -1.0;
+      for (double i = first; step > 0 ? i <= last : i >= last; i += step) {
+        if (++g_steps > 200000) throw ZErr{s->line, "Count ran too long"};
+        setVar(env, s->name, vNum(i), true);
+        if (execBlock(s->body, env) == F_RETURN) return F_RETURN;
+      }
+      break;
+    }
+    case Stmt::RETURN:
+      env.returnValue = s->e ? eval(s->e, env) : Value();
+      env.returned = true;
+      return F_RETURN;
   }
   return F_NORMAL;
 }
@@ -793,12 +862,14 @@ static Flow execBlock(const std::vector<SP>& b, Env& env) {
   return F_NORMAL;
 }
 
-static void runFunc(ZScript& z, const std::vector<SP>& body) {
-  if (++g_depth > 40) { g_depth--; throw ZErr{body.empty() ? 0 : body[0]->line, "functions call each other too deeply"}; }
+static Value runFunc(ZScript& z, const ZScript::FunctionDef& fn, const std::vector<Value>& args, int line) {
+  if (++g_depth > 40) { g_depth--; throw ZErr{line, "functions call each other too deeply"}; }
   std::map<std::string, Value> locals;
   Env env{&z, &locals, z.isTable};
-  try { execBlock(body, env); } catch (...) { g_depth--; throw; }
+  for (size_t i = 0; i < fn.params.size(); i++) locals[fn.params[i]] = args[i];
+  try { execBlock(fn.body, env); } catch (...) { g_depth--; throw; }
   g_depth--;
+  return env.returnValue;
 }
 
 static void report(const ZScript& z, const ZErr& e) {
@@ -828,7 +899,7 @@ static void drainEvents() {
       bool right = ev.toServer ? (z.kind == 0 || z.kind == 1) : (z.kind == 0 || z.kind == 2);
       auto it = z.funcs.find(fn);
       if (z.dead || z.isTable || !right || it == z.funcs.end()) continue;
-      guarded(z, [&] { runFunc(z, it->second); });
+      guarded(z, [&] { runFunc(z, it->second, {}, 0); });
     }
   }
   g_events.clear();
@@ -842,7 +913,7 @@ static void dispatch(const char* fn, int hit) {
   for (ZScript& z : g_scripts) {
     auto it = z.funcs.find(fn);
     if (z.dead || z.isTable || it == z.funcs.end()) continue;
-    guarded(z, [&] { runFunc(z, it->second); });
+    guarded(z, [&] { runFunc(z, it->second, {}, 0); });
   }
   C.hit = -1;
   drainEvents();
@@ -887,7 +958,7 @@ void zyoStart(Scene& sc, Camera& cam, Player& pl, std::string* msg) {
   for (ZScript& z : g_scripts) {
     auto it = z.funcs.find("loopone");
     if (z.dead || z.isTable || it == z.funcs.end()) continue;
-    guarded(z, [&] { runFunc(z, it->second); });
+    guarded(z, [&] { runFunc(z, it->second, {}, 0); });
   }
   drainEvents();
 }
@@ -898,7 +969,7 @@ void zyoLoop(Scene& sc, Camera& cam, Player& pl, float time, float dt, std::stri
   for (ZScript& z : g_scripts) {
     auto it = z.funcs.find("loop");
     if (z.dead || z.isTable || it == z.funcs.end()) continue;
-    guarded(z, [&] { runFunc(z, it->second); });
+    guarded(z, [&] { runFunc(z, it->second, {}, 0); });
   }
   drainEvents();
 }
