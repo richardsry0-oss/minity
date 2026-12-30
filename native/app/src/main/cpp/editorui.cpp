@@ -7,7 +7,7 @@
 #include <cstring>
 
 enum {
-  M_SAVE = 100, M_REVERT, M_SETTINGS, M_CODE, M_DUP, M_DEL, M_FRAME, M_PLAYER, M_NEWSERVER, M_NEWCLIENT, M_NEWTABLE,
+  M_SAVE = 100, M_REVERT, M_SETTINGS, M_CODE, M_HOME, M_DUP, M_DEL, M_FRAME, M_PLAYER, M_NEWSERVER, M_NEWCLIENT, M_NEWTABLE,
   M_PROJECT, M_CUBE, M_SPHERE, M_HIER, M_INSP, M_CONSOLE, M_STATUS, M_HIDE
 };
 
@@ -195,9 +195,9 @@ void UI::drawMenuBar(Settings& s, Scene& sc, int& sel) {
     if (fc.press && hitq(r) && justClosed != i) openDrop(i, r, s, sc, sel);
     x += r.w;
   }
-  const char* title = "Minity - SampleScene";
-  if (x + dTW(title, fc.fs) + 4 * fc.cw < menuR.x + menuR.w)
-    dText(v, menuR.x + menuR.w - dTW(title, fc.fs) - fc.cw, menuR.y + (menuR.h - fc.ch) / 2, title, fc.fs, uc::dim);
+  std::string title = expTitle.empty() ? "Minity - SampleScene" : ("Minity - " + expTitle);
+  if (x + dTW(title.c_str(), fc.fs) + 4 * fc.cw < menuR.x + menuR.w)
+    dText(v, menuR.x + menuR.w - dTW(title.c_str(), fc.fs) - fc.cw, menuR.y + (menuR.h - fc.ch) / 2, title.c_str(), fc.fs, uc::dim);
 }
 
 void UI::openDrop(int which, const Rc& anchor, Settings& s, Scene& sc, int sel) {
@@ -208,7 +208,7 @@ void UI::openDrop(int which, const Rc& anchor, Settings& s, Scene& sc, int sel) 
     dropItems.push_back(m);
   };
   switch (which) {
-    case 0: add("Save Scene", M_SAVE); add("Revert Scene", M_REVERT); add("Project Settings", M_SETTINGS); add("Script Editor", M_CODE); break;
+    case 0: add("Save Scene", M_SAVE); add("Revert Scene", M_REVERT); add("Project Settings", M_SETTINGS); add("Script Editor", M_CODE); add("Start Screen", M_HOME); break;
     case 1: add("Duplicate", M_DUP, has); add("Delete", M_DEL, has); add("Frame Selected", M_FRAME, any); add("Select Test Player", M_PLAYER); break;
     case 2: add("Create ServerScript", M_NEWSERVER); add("Create ClientScript", M_NEWCLIENT);
             add("Create ControlTablescript", M_NEWTABLE); add("Show Project", M_PROJECT); break;
@@ -255,12 +255,75 @@ void UI::dropdownFrame(Settings& s, Scene& sc, int& sel) {
   }
 }
 
+void UI::exitPromptFrame() {
+  const float cw = fc.cw, ch = fc.ch, pad = fc.pad, gap = fc.gap;
+  const float bh = ch + 2 * pad;
+  const float DIMBG[4] = {0, 0, 0, 0.62f};
+  const float GREEN[4] = {0.15f, 0.60f, 0.30f, 1};
+  const float RED[4] = {0.62f, 0.18f, 0.18f, 1};
+  dRect(v, 0, 0, (float)fc.w, (float)fc.h, DIMBG);
+
+  const float mw = std::min(safeR.w - 2 * pad, std::max(28 * cw, 0.62f * safeR.w));
+  const float iw = mw - 2 * pad;
+  const std::string nm = expTitle.empty() ? "this experience" : expTitle;
+  const std::string body = "Save changes to \"" + nm + "\" before returning to the Start Screen?";
+  const int maxc = std::max(14, (int)(iw / cw));
+  std::vector<std::string> lines;
+  std::string curLine;
+  for (char c : body) {
+    curLine += c;
+    if ((int)curLine.size() >= maxc) {
+      size_t sp = curLine.rfind(' ');
+      if (sp != std::string::npos && sp > 0) {
+        lines.push_back(curLine.substr(0, sp));
+        curLine = curLine.substr(sp + 1);
+      } else {
+        lines.push_back(curLine);
+        curLine.clear();
+      }
+    }
+  }
+  if (!curLine.empty() || lines.empty()) lines.push_back(curLine);
+
+  const float minRowW = (dTW("Don't Save", fc.fs) + 2 * pad) * 3 + 2 * gap;
+  const bool rowBtns = iw >= minRowW;
+  const float btnsH = rowBtns ? bh : (3 * bh + 2 * gap);
+  const float mh = pad + ch + gap + lines.size() * (ch + gap) + pad + btnsH + pad;
+  const float mx = safeR.x + (safeR.w - mw) / 2;
+  const float my = safeR.y + (safeR.h - mh) / 2;
+  dRect(v, mx, my, mw, mh, uc::panel);
+  dOutline(v, mx, my, mw, mh, 2, uc::line);
+
+  float cy = my + pad;
+  dText(v, mx + pad, cy, "Unsaved Changes", fc.fs, uc::white);
+  cy += ch + gap;
+  for (const std::string& l : lines) {
+    dText(v, mx + pad, cy, l.c_str(), fc.fs, uc::text);
+    cy += ch + gap;
+  }
+  cy += pad;
+
+  if (rowBtns) {
+    const float bw = (iw - 2 * gap) / 3.f;
+    if (button({mx + pad, cy, bw, bh}, "Save", true, GREEN)) { exitPrompt = false; cmd = CMD_EXIT_SAVE; }
+    if (button({mx + pad + bw + gap, cy, bw, bh}, "Don't Save", true, RED)) { exitPrompt = false; cmd = CMD_EXIT_DISCARD; }
+    if (button({mx + pad + 2 * (bw + gap), cy, bw, bh}, "Cancel")) { exitPrompt = false; }
+  } else {
+    if (button({mx + pad, cy, iw, bh}, "Save", true, GREEN)) { exitPrompt = false; cmd = CMD_EXIT_SAVE; }
+    cy += bh + gap;
+    if (button({mx + pad, cy, iw, bh}, "Don't Save", true, RED)) { exitPrompt = false; cmd = CMD_EXIT_DISCARD; }
+    cy += bh + gap;
+    if (button({mx + pad, cy, iw, bh}, "Cancel")) { exitPrompt = false; }
+  }
+}
+
 void UI::menuAction(int id, Settings& s, Scene& sc, int& sel) {
   switch (id) {
     case M_SAVE: cmd = CMD_SAVE; break;
     case M_REVERT: cmd = CMD_REVERT; break;
     case M_SETTINGS: open = true; break;
     case M_CODE: openCode(*this, ""); break;
+    case M_HOME: cmd = CMD_START_SCREEN; break;
     case M_DUP: cmd = CMD_COPY; break;
     case M_DEL: cmd = CMD_DELETE; break;
     case M_FRAME: cmd = CMD_FOCUS; break;

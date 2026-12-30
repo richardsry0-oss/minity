@@ -105,23 +105,26 @@ void UI::log(const std::string& msg, int kind) {
   logDirty = true;
 }
 
-void UI::notify(const char* msg, float secs) {
+void UI::notify(const char* msg, float secs, bool toLog) {
   toast = msg;
   toastTime = secs;
-  log(msg, strncmp(msg, "ZYO", 3) == 0 ? 2 : 0);
+  if (toLog) log(msg, strncmp(msg, "ZYO", 3) == 0 ? 2 : 0);
 }
 
 // ---------------------------------------------------------------- touch
 bool UI::down(int id, float x, float y) {
+  if (start.open) { start.down(id, x, y); return true; }   // start screen takes every touch
   if (ed.open) { ed.down(id, x, y); return true; }   // the code editor takes every touch
-  for (Hold& b : hb) {
-    float dx = x - b.c[0], dy = y - b.c[1];
-    if (b.c[2] > 0 && b.id < 0 && dx * dx + dy * dy <= b.c[2] * b.c[2]) {
-      b.id = id; b.held = true;
-      return true;
+  if (!exitPrompt) {
+    for (Hold& b : hb) {
+      float dx = x - b.c[0], dy = y - b.c[1];
+      if (b.c[2] > 0 && b.id < 0 && dx * dx + dy * dy <= b.c[2] * b.c[2]) {
+        b.id = id; b.held = true;
+        return true;
+      }
     }
   }
-  bool hit = dropOpen;                      // an open menu takes the next tap (to close it or to pick)
+  bool hit = dropOpen || exitPrompt;        // open menu / modal takes the next tap
   for (size_t i = 0; i < hitR.size() && !hit; i++) if (hitR[i].has(x, y)) hit = true;
   if (!hit || uiId >= 0) return false;
   uiId = id; px = qx = x; py = qy = y; scrubX = x;
@@ -130,11 +133,13 @@ bool UI::down(int id, float x, float y) {
 }
 
 void UI::move(int id, float x, float y) {
+  if (start.open) { start.move(id, x, y); return; }
   if (ed.open) { ed.move(id, x, y); return; }
   if (id == uiId) { px = x; py = y; }
 }
 
 bool UI::up(int id) {
+  if (start.open) { start.up(id); return true; }
   bool editorWasOpen = ed.open;
   ed.up(id);
   if (editorWasOpen) return true;
@@ -152,6 +157,7 @@ bool UI::up(int id) {
 }
 
 void UI::cancel() {
+  start.scrollId = -1;
   ed.scrollId = -1; ed.heldId = -1;
   for (Hold& b : hb) { b.id = -1; b.held = false; }
   listMoved = true;
@@ -221,6 +227,14 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   v.clear();
   hitR.clear();
 
+  if (start.open) {   // full-screen start screen
+    for (int i = 0; i < 4; i++) start.inset[i] = inset[i];
+    start.draw(v, w, h, fsFor(w, h, s.textScale), 1.f / std::max(fps, 10.f));
+    drawToast(w, h, fps);
+    flush(w, h);
+    return;
+  }
+
   if (ed.open) {   // full-screen script editor
     ed.topInset = inset[1];
     ed.draw(v, w, h, fsFor(w, h, s.textScale), 1.f / std::max(fps, 10.f));
@@ -238,6 +252,9 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   if (sel >= (int)sc.objs.size()) sel = -1;
   layout(w, h, s);
   const bool hide = s.hideHud != 0;
+
+  const bool modalPress = exitPrompt && press;
+  if (exitPrompt) { press = fc.press = false; dropOpen = false; }
 
   // an open menu: a tap anywhere else closes it
   justClosed = -1;
@@ -292,7 +309,7 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
   if (open && !hide) {
     const float PW = std::min(26 * cw, (float)w - 2 * gap), qH = ch + pad, trH = ch + pad;
     const float blk = ch + gap + trH + 2 * gap;
-    const float PH = pad + ch + gap + qH + 2 * gap + 5 * blk + (ch + pad + gap) + (ch + pad) + pad;
+    const float PH = pad + ch + gap + qH + 2 * gap + 5 * blk + 2 * (ch + pad + gap) + (ch + pad) + pad;
     const float x = safeR.x + gap, y = tbBottom + gap;
     Rc pr{x, y, PW, PH};
     addHit(pr);
@@ -345,10 +362,17 @@ void UI::frame(Settings& s, Scene& sc, int& sel, int w, int h, float fps, const 
     if (button({x0, cy, sw, sh}, sbt, s.hideStatus != 0)) { s.hideStatus = s.hideStatus ? 0 : 1; dirty = true; }
     cy += sh + gap;
 
+    char gdt[32];
+    snprintf(gdt, sizeof gdt, "GROUND: %s", sc.showGround ? "ON" : "OFF");
+    float gw = (strlen(gdt) + 2) * cw;
+    if (button({x0, cy, gw, sh}, gdt, sc.showGround)) sc.showGround = !sc.showGround;
+    cy += sh + gap;
+
     if (button({x0, cy, 7 * cw, ch + pad}, "RESET", false)) { s = def; dirty = true; }
   }
 
   dropdownFrame(s, sc, sel);
+  if (exitPrompt) { fc.press = modalPress; exitPromptFrame(); }
   drawToast(w, h, fps);
   flush(w, h);
 }

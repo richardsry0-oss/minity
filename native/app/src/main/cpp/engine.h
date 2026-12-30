@@ -34,6 +34,7 @@ struct Scene {
   PlayerCfg player;
   std::vector<Rule> rules;
   float sunElev = 30, sunAz = 160;   // defaults from game.txt ("sun" command)
+  bool showGround = true;            // "ground on" / "ground off"
 };
 
 struct Camera { float x = 0, y = 1.6f, z = 6, yaw = 0, pitch = 0; };
@@ -95,6 +96,8 @@ void zyoSetHover(int idx);
 void parseColor(const std::string& s, float* c);
 bool loadScene(AAssetManager* am, const char* file, Scene& out);
 bool loadLevel(AAssetManager* am, const std::string& path, Scene& out);  // saved editor level
+bool loadExperienceLevel(AAssetManager* am, const std::string& path, Scene& out);
+void setScriptFallbackAssets(bool allow);
 
 // editor.cpp: picking, gizmo dragging math, saving
 Ray makeRay(const Camera& c, int w, int h, float x, float y);
@@ -103,6 +106,7 @@ void gizmoSize(const Camera& c, const float center[3], float* len, float* thresh
 int pickAxis(const float center[3], float len, float thresh, const Ray& r);
 float axisParam(const float center[3], int axis, const Ray& r, bool* ok);
 bool saveLevel(const std::string& path, const Scene& sc);
+std::string serializeLevel(const Scene& sc);
 const float* paletteColor(int i);
 
 // ui.cpp
@@ -154,9 +158,11 @@ struct CodeEditor {
   bool open = false, showFiles = false, dirty = false, shift = false, symbols = false, follow = true;
   bool phoneKb = true;      // use the phone's own keyboard (false = Minity's built-in one)
   bool showAdd = false;     // the "+" menu (insert a ServerScript / ClientScript / ControlTablescript)
+  bool useAssets = true;    // false when editing inside an experience (scripts stay isolated)
   int kbReq = 0;            // 1 = show the phone keyboard, 2 = hide it (main.cpp does it)
   AAssetManager* am = nullptr;
   std::string dir;                       // folder for your scripts (inside the app's storage)
+  std::string cfgPath;                   // optional global path for kb2.cfg
   std::string fileName, status;
   std::vector<std::string> lines = {""};
   int cl = 0, cc = 0, colOff = 0, errLine = -1, cmd = ED_NONE;
@@ -199,13 +205,77 @@ struct CodeEditor {
 
 // ui.cpp + editorui.cpp: the touch UI, drawn with OpenGL. Play mode = joystick and buttons over the game.
 // Edit mode = a Unity-style editor: menu bar, toolbar, Hierarchy, Scene, Inspector, Project / Console, status bar.
-enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER };
+enum EditCmd { CMD_NONE = 0, CMD_ADD_CUBE, CMD_ADD_SPHERE, CMD_COLOR, CMD_COPY, CMD_DELETE, CMD_SAVE, CMD_REVERT, CMD_FOCUS, CMD_PLAYER, CMD_START_SCREEN, CMD_EXIT_SAVE, CMD_EXIT_DISCARD };
 
 struct Hold { float c[3] = {0, 0, 0}; int id = -1; bool held = false; };  // round hold-button (x, y, radius)
 
 struct Rc {
   float x = 0, y = 0, w = 0, h = 0;
   bool has(float px, float py) const { return w > 0 && h > 0 && px >= x && px <= x + w && py >= y && py <= y + h; }
+};
+
+// projects.cpp: per-experience storage, legacy migration, and templates
+struct ExpInfo {
+  std::string id;        // folder name inside <internalDataPath>/experiences/
+  std::string name;      // display name (stored in meta.txt)
+  std::string templ;     // Empty / Baseplate / Obby / Imported
+  long long updated = 0; // unix seconds for newest-first sorting
+};
+
+std::string expBaseDir(const std::string& rootDir);
+std::string expDir(const std::string& rootDir, const std::string& id);
+std::string expLevelPath(const std::string& rootDir, const std::string& id);
+std::string expSettingsPath(const std::string& rootDir, const std::string& id);
+std::string expScriptsDir(const std::string& rootDir, const std::string& id);
+void migrateLegacyProject(AAssetManager* am, const std::string& rootDir);
+std::vector<ExpInfo> listExperiences(const std::string& rootDir);
+bool createExperience(const std::string& rootDir, const std::string& name, int tmpl, std::string& outId, std::string& err);
+bool renameExperience(const std::string& rootDir, const std::string& id, const std::string& newName, std::string& err);
+bool deleteExperience(const std::string& rootDir, const std::string& id);
+void touchExperience(const std::string& rootDir, const std::string& id);
+
+// startscreen.cpp: Roblox Studio-style experience picker
+enum { ST_NONE = 0, ST_OPEN };
+enum { DLG_NONE = 0, DLG_NEW, DLG_RENAME, DLG_DELETE };
+
+struct StartKey {
+  float x = 0, y = 0, w = 0, h = 0;
+  int action = 0, idx = -1;
+  std::string label;
+  float col[4] = {0.24f, 0.25f, 0.3f, 1};
+  bool enabled = true;
+};
+
+struct StartScreen {
+  bool open = true;
+  int cmd = ST_NONE;
+  std::string openId, rootDir, activeId;
+  std::vector<ExpInfo> items;
+  int dialog = DLG_NONE, dlgIdx = -1, tmpl = 1;  // 0 Empty, 1 Baseplate, 2 Obby
+  std::string nameInput, status;
+  bool statusErr = false;
+  int kbReq = 0;               // 1 show phone keyboard, 2 hide phone keyboard
+  float blink = 0, scrollY = 0;
+  Rc listR;
+  int scrollId = -1;
+  float downY = 0, scrollStart = 0;
+  bool moved = false;
+  float inset[4] = {0, 0, 0, 0};  // left, top, right, bottom
+  std::vector<StartKey> keys;
+
+  void refresh();
+  void openNew();
+  void openRename(int idx);
+  void openDelete(int idx);
+  void closeDialog();
+  void confirmDialog();
+  void typedText(const std::string& s);
+  void backspace();
+  void back();
+  void down(int id, float x, float y);
+  void move(int id, float x, float y);
+  void up(int id);
+  void draw(std::vector<float>& v, int w, int h, float fs, float dt);
 };
 
 struct MenuItem { std::string label; int id = 0; bool checked = false, enabled = true; };
@@ -219,13 +289,15 @@ struct UI {
   void move(int id, float x, float y);
   bool up(int id);
   void cancel();
-  void notify(const char* msg, float secs = 1.6f);   // short message on screen + a line in the Console
+  void notify(const char* msg, float secs = 1.6f, bool toLog = true);   // short message on screen (+ optional Console line)
   void log(const std::string& msg, int kind);        // 0 info, 1 warning, 2 error
 
   // ---- state the game loop reads / writes ----
   Settings def;
   std::string savePath;
+  std::string expTitle;         // active experience display name for the menu bar
   bool open = false;            // Project Settings panel
+  bool exitPrompt = false;      // Save / Don't Save / Cancel modal for File > Start Screen
   bool edit = false;            // editor mode (false = playing)
   int tool = 0;                 // 0 move, 1 scale
   int cmd = CMD_NONE;           // set when an editor action needs the game loop
@@ -233,6 +305,7 @@ struct UI {
   int stepReq = 0;              // Step button
   Hold hb[2];                   // JUMP, or UP / DOWN while editing
   CodeEditor ed;                // the script editor (full screen)
+  StartScreen start;            // Roblox Studio-style start screen (full screen)
   float inset[4] = {0, 0, 0, 0};   // left, top, right, bottom: status bar / camera notch / nav bar (pixels)
   float camYaw = 0, camPitch = 0;  // for the little axis gizmo in the Scene view
   Rc sceneR;                    // where the 3D scene is drawn
@@ -291,6 +364,7 @@ struct UI {
   void statusBar();
   void axisGizmo();
   void dropdownFrame(Settings& s, Scene& sc, int& sel);
+  void exitPromptFrame();
   void openDrop(int which, const Rc& anchor, Settings& s, Scene& sc, int sel);
   void menuAction(int id, Settings& s, Scene& sc, int& sel);
   void applyListPick(Scene& sc, int& sel);

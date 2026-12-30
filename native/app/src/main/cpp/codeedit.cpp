@@ -97,7 +97,7 @@ static std::string kindOfText(const std::string& txt) {
 void CodeEditor::refreshList() {
   fileNames.clear();
   fileUser.clear();
-  if (am) {
+  if (useAssets && am) {
     AAssetDir* d = AAssetManager_openDir(am, "");
     if (d) {
       const char* nm;
@@ -132,7 +132,7 @@ void CodeEditor::refreshList() {
   for (size_t i = 0; i < fileNames.size(); i++) {
     std::string txt;
     bool ok = !dir.empty() && readFile(dir + "/" + fileNames[i], txt);
-    if (!ok && am) {
+    if (!ok && useAssets && am) {
       AAsset* a = AAssetManager_open(am, fileNames[i].c_str(), AASSET_MODE_BUFFER);
       if (a) { txt.assign((const char*)AAsset_getBuffer(a), AAsset_getLength(a)); AAsset_close(a); }
     }
@@ -142,14 +142,17 @@ void CodeEditor::refreshList() {
 
 // ---------- phone keyboard setting ----------
 void CodeEditor::loadConfig() {
+  std::string path = !cfgPath.empty() ? cfgPath : (dir.empty() ? "" : dir + "/kb2.cfg");
   std::string t;
-  if (!dir.empty() && readFile(dir + "/kb2.cfg", t) && !t.empty()) phoneKb = (t[0] == '1');   // kb2: everyone starts on the phone keyboard
+  if (!path.empty() && readFile(path, t) && !t.empty()) phoneKb = (t[0] == '1');   // kb2: everyone starts on the phone keyboard
 }
 
 void CodeEditor::saveConfig() {
-  if (dir.empty()) return;
-  mkdir(dir.c_str(), 0755);
-  FILE* f = fopen((dir + "/kb2.cfg").c_str(), "wb");
+  std::string path = !cfgPath.empty() ? cfgPath : (dir.empty() ? "" : dir + "/kb2.cfg");
+  if (path.empty()) return;
+  size_t sl = path.rfind('/');
+  if (sl != std::string::npos) mkdir(path.substr(0, sl).c_str(), 0755);
+  FILE* f = fopen(path.c_str(), "wb");
   if (!f) return;
   fputs(phoneKb ? "1" : "0", f);
   fclose(f);
@@ -163,7 +166,7 @@ void CodeEditor::opened() {          // the editor was just opened
 void CodeEditor::openFile(const std::string& name) {
   std::string txt;
   bool ok = !dir.empty() && readFile(dir + "/" + name, txt);
-  if (!ok && am) {
+  if (!ok && useAssets && am) {
     AAsset* a = AAssetManager_open(am, name.c_str(), AASSET_MODE_BUFFER);
     if (a) { txt.assign((const char*)AAsset_getBuffer(a), AAsset_getLength(a)); AAsset_close(a); }
   }
@@ -218,7 +221,17 @@ void CodeEditor::newScript(int kind) {
 void CodeEditor::deleteUser(const std::string& name) {
   if (!dir.empty()) remove((dir + "/" + name).c_str());
   refreshList();
-  if (name == fileName) openFile(name);   // shows the built-in version again (or an empty file)
+  if (name == fileName) {
+    if (useAssets) openFile(name);   // shows the built-in version again (or an empty file)
+    else if (!fileNames.empty()) openFile(fileNames[0]);
+    else {
+      fileName.clear();
+      lines = {""};
+      cl = cc = 0; scrollY = 0; colOff = 0; errLine = -1;
+      dirty = false; follow = true;
+      status = "DELETED " + name;
+    }
+  }
 }
 
 void CodeEditor::setError(const std::string& e) {

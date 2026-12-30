@@ -526,12 +526,14 @@ void Renderer::draw(const Scene& sc, const Camera& cam, int w, int h, const floa
   glUniform1i(U(objProg, "uShadow"), 0);
 
   GLint oM = U(objProg, "uM"), oC = U(objProg, "uCol");
-  // ground follows the camera
-  modelM(M, cam.x, -0.1f, cam.z, 400, 0.2f, 400);
-  glUniformMatrix4fv(oM, 1, GL_FALSE, M);
-  glUniform3f(oC, 0.42f, 0.56f, 0.37f);
-  glBindVertexArray(cube.vao);
-  glDrawElements(GL_TRIANGLES, cube.count, GL_UNSIGNED_SHORT, 0);
+  if (sc.showGround) {
+    // ground follows the camera
+    modelM(M, cam.x, -0.1f, cam.z, 400, 0.2f, 400);
+    glUniformMatrix4fv(oM, 1, GL_FALSE, M);
+    glUniform3f(oC, 0.42f, 0.56f, 0.37f);
+    glBindVertexArray(cube.vao);
+    glDrawElements(GL_TRIANGLES, cube.count, GL_UNSIGNED_SHORT, 0);
+  }
 
   for (const Item& it : items) {
     glUniformMatrix4fv(oM, 1, GL_FALSE, it.M);

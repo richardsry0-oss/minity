@@ -29,8 +29,8 @@ void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, flo
   cam.z += dz;
   if (blocked(sc, cam.x, cam.z, feet)) cam.z -= dz;
 
-  // what are we standing on? (ground = 0, or the top of a box under us)
-  float floorY = 0;
+  // what are we standing on? (ground = 0 when shown, or the top of a box under us)
+  float floorY = sc.showGround ? 0.f : -1e9f;
   for (const Obj& o : sc.objs) {
     if (!o.active()) continue;
     float top = o.pos[1] + o.scl[1];
@@ -48,6 +48,13 @@ void stepPlayer(Camera& cam, Player& p, const Scene& sc, float dx, float dz, flo
     if (p.vy < 0) p.vy = 0;
     p.ground = true;
   } else {
+    p.ground = false;
+  }
+  if (!sc.showGround && nf < sc.player.spawn[1] - 25.f) {   // fell into the void: respawn
+    cam.x = sc.player.spawn[0];
+    cam.z = sc.player.spawn[2];
+    nf = sc.player.spawn[1];
+    p.vy = 0;
     p.ground = false;
   }
   cam.y = nf + EYE;

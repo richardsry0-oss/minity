@@ -38,7 +38,7 @@ struct State {
   Settings set, def;
   AAssetManager* am = nullptr;
   android_app* app = nullptr;
-  std::string levelPath;
+  std::string rootDir, activeExpId, levelPath, savedScene;
   bool loaded = false, wasEdit = false;
   std::vector<Obj> snap;   // blocks as they were when PLAY started (scripts change them while playing)
   float time = 0;
@@ -53,6 +53,7 @@ struct State {
   float mouseX = 0, mouseY = 0;
   int prevMouseHover = -1, prevFingerHover = -1;
   Touch mt, lt;  // move (left half) and look / drag (right half)
+  std::vector<std::string> errToasts;   // ZyoSlash+ errors already logged to Console, waiting to show as toasts
   // editor
   int sel = -1, dragAxis = -1, colorIdx = 0;
   float dragT0 = 0, dragC[3] = {0, 0, 0}, dragPos[3] = {0, 0, 0}, dragScl[3] = {1, 1, 1};
@@ -170,9 +171,93 @@ static void focusSelection() {
   S.fcam.z = c[2] + cosf(S.fcam.yaw) * cp * d;
 }
 
+// Drain all queued ZyoSlash+ errors into the Console right away so toasts or reloads never drop them.
+static void drainZyoErrors(bool queueToast) {
+  for (;;) {
+    std::string ze = zyoTakeError();
+    if (ze.empty()) break;
+    S.ui.log(ze, 2);
+    if (queueToast && S.errToasts.size() < 16) S.errToasts.push_back(ze);
+  }
+}
+
+// Load one experience's scene, scripts, and settings in complete isolation from other experiences.
+static void loadExperience(const std::string& id) {
+  std::string title;
+  for (const ExpInfo& e : S.ui.start.items) if (e.id == id) title = e.name;
+  if (title.empty()) {
+    for (const ExpInfo& e : listExperiences(S.rootDir)) if (e.id == id) title = e.name;
+  }
+  S.activeExpId = id;
+  S.ui.expTitle = title;
+  S.levelPath = expLevelPath(S.rootDir, id);
+  S.ui.savePath = expSettingsPath(S.rootDir, id);
+  std::string scrDir = expScriptsDir(S.rootDir, id);
+  setScriptFallbackAssets(false);
+  setUserScriptDir(scrDir);
+
+  S.ui.ed.useAssets = false;
+  S.ui.ed.dir = scrDir;
+  S.ui.ed.cfgPath = S.rootDir + "/kb2.cfg";
+  S.ui.ed.open = false;
+  S.ui.ed.showFiles = false;
+  S.ui.ed.showAdd = false;
+  S.ui.ed.dirty = false;
+  S.ui.ed.fileName.clear();
+  S.ui.ed.lines = {""};
+  S.ui.ed.cl = S.ui.ed.cc = S.ui.ed.colOff = 0;
+  S.ui.ed.scrollY = 0;
+  S.ui.ed.errLine = -1;
+  S.ui.ed.status.clear();
+  S.ui.ed.refreshList();
+
+  loadExperienceLevel(S.am, S.levelPath, S.scene);
+  S.savedScene = serializeLevel(S.scene);
+  reloadZyo(S.am);
+
+  S.def = Settings();
+  S.def.sunElev = S.scene.sunElev;
+  S.def.sunAz = S.scene.sunAz;
+  S.set = S.def;
+  loadSettings(S.ui.savePath, S.set);
+  S.ui.def = S.def;
+
+  S.sel = -1; S.dragAxis = -1; S.time = 0; S.face = 0;
+  S.prevMouseHover = S.prevFingerHover = -1;
+  S.evs.clear();
+  zyoSetHover(-1);
+  S.mt.id = -1; S.lt.id = -1;
+  S.cam.x = S.scene.player.spawn[0];
+  S.cam.y = S.scene.player.spawn[1] + 1.6f;
+  S.cam.z = S.scene.player.spawn[2];
+  S.cam.yaw = 0; S.cam.pitch = 0;
+  S.fcam.x = S.scene.player.spawn[0];
+  S.fcam.y = S.scene.player.spawn[1] + 4.5f;
+  S.fcam.z = S.scene.player.spawn[2] + 9.0f;
+  S.fcam.yaw = 0; S.fcam.pitch = -0.35f;
+  S.snap = S.scene.objs;
+  scriptStart(S.scene);
+  S.player = Player();
+
+  S.ui.logText.clear(); S.ui.logKind.clear(); S.ui.logCount.clear();
+  S.ui.scroll[3] = 0; S.ui.logDirty = false;
+  S.errToasts.clear();
+  S.ui.toast.clear(); S.ui.toastTime = 0;
+  S.ui.edit = true; S.wasEdit = true;
+  S.ui.paused = false; S.ui.stepReq = 0;
+  S.ui.open = false; S.ui.dropOpen = false; S.ui.exitPrompt = false;
+  S.ui.start.activeId = id;
+  S.ui.start.open = false;
+  S.ui.start.kbReq = 2;
+
+  touchExperience(S.rootDir, id);
+  drainZyoErrors(false);   // surface any script parse errors in Console right away
+}
+
 // PLAY: scripts reload, the player starts at the spawn point, blocks start as built
 static void startPlay(bool fromEdit) {
   S.sel = -1; S.dragAxis = -1;
+  S.errToasts.clear();
   if (fromEdit) S.snap = S.scene.objs;      // scripts will move / hide blocks; we put them back when you edit again
   else S.scene.objs = S.snap;               // restarting while playing
   S.cam.x = S.scene.player.spawn[0];
@@ -190,6 +275,18 @@ static void startPlay(bool fromEdit) {
   std::string m;
   zyoStart(S.scene, S.cam, S.player, &m);
   if (!m.empty()) S.ui.notify(m.c_str());
+}
+
+static void goToStartScreen() {
+  if (!S.activeExpId.empty()) saveSettings(S.ui.savePath, S.set);
+  S.ui.exitPrompt = false;
+  S.ui.open = false;
+  S.ui.dropOpen = false;
+  S.mt.id = -1; S.lt.id = -1; S.dragAxis = -1;
+  S.ui.start.refresh();
+  S.ui.start.open = true;
+  S.ui.start.status.clear();
+  S.ui.start.statusErr = false;
 }
 
 static void handleCmd(int cmd) {
@@ -225,12 +322,47 @@ static void handleCmd(int cmd) {
     S.sel = -1;
     S.ui.notify("DELETED");
   } else if (cmd == CMD_SAVE) {
-    S.ui.notify(saveLevel(S.levelPath, S.scene) ? "SAVED" : "SAVE FAILED");
+    bool ok = saveLevel(S.levelPath, S.scene);
+    if (ok) {
+      S.savedScene = serializeLevel(S.scene);
+      if (!S.activeExpId.empty()) touchExperience(S.rootDir, S.activeExpId);
+    }
+    S.ui.notify(ok ? "SAVED" : "SAVE FAILED");
   } else if (cmd == CMD_REVERT) {
-    remove(S.levelPath.c_str());
-    loadScene(S.am, "game.txt", S.scene);
-    S.sel = -1;
-    S.ui.notify("BACK TO game.txt");
+    if (!S.activeExpId.empty()) {
+      loadExperienceLevel(S.am, S.levelPath, S.scene);
+      S.savedScene = serializeLevel(S.scene);
+      S.snap = S.scene.objs;
+      scriptStart(S.scene);
+      S.sel = -1;
+      S.ui.notify("REVERTED");
+    } else {
+      remove(S.levelPath.c_str());
+      loadScene(S.am, "game.txt", S.scene);
+      S.savedScene = serializeLevel(S.scene);
+      S.sel = -1;
+      S.ui.notify("BACK TO game.txt");
+    }
+  } else if (cmd == CMD_START_SCREEN) {
+    if (!S.activeExpId.empty() && serializeLevel(S.scene) != S.savedScene) {
+      S.ui.open = false;
+      S.ui.dropOpen = false;
+      S.ui.exitPrompt = true;
+    } else {
+      goToStartScreen();
+    }
+  } else if (cmd == CMD_EXIT_SAVE) {
+    if (saveLevel(S.levelPath, S.scene)) {
+      S.savedScene = serializeLevel(S.scene);
+      if (!S.activeExpId.empty()) touchExperience(S.rootDir, S.activeExpId);
+      goToStartScreen();
+    } else {
+      S.ui.exitPrompt = false;
+      S.ui.log("SAVE FAILED - could not save level.txt", 2);
+      S.ui.notify("SAVE FAILED", 4.f, false);
+    }
+  } else if (cmd == CMD_EXIT_DISCARD) {
+    goToStartScreen();
   }
 }
 
@@ -242,34 +374,22 @@ static void onCmd(android_app* app, int32_t cmd) {
       eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
       if (S.ren.init()) {
         S.am = app->activity->assetManager;
-        S.levelPath = std::string(app->activity->internalDataPath) + "/level.txt";
-        std::string scriptsDir = std::string(app->activity->internalDataPath) + "/scripts";
-        setUserScriptDir(scriptsDir);
-        S.ui.ed.am = S.am;
-        S.ui.ed.dir = scriptsDir;
         if (!S.loaded) {  // only once, so unsaved edits survive leaving the app
-          loadScene(S.am, "game.txt", S.scene);
-          loadLevel(S.am, S.levelPath, S.scene);  // your saved editor level wins
-          reloadZyo(S.am);                        // built-in scripts, your edited copies, and your new ones
-          S.cam.x = S.scene.player.spawn[0];
-          S.cam.y = S.scene.player.spawn[1] + 1.6f;
-          S.cam.z = S.scene.player.spawn[2];
-          S.snap = S.scene.objs;
-          scriptStart(S.scene);
-          std::string m0;
-          zyoStart(S.scene, S.cam, S.player, &m0);   // ZyoSlash+ scripts begin
-          if (!m0.empty()) S.ui.notify(m0.c_str());
+          S.rootDir = std::string(app->activity->internalDataPath);
+          migrateLegacyProject(S.am, S.rootDir);   // move the old single project safely into experiences/
+          S.ui.ed.am = S.am;
+          S.ui.ed.cfgPath = S.rootDir + "/kb2.cfg";
+          S.ui.ed.useAssets = false;
+          S.ui.start.rootDir = S.rootDir;
+          S.ui.start.refresh();
+          S.ui.start.open = true;
+          S.ui.edit = true;
+          S.wasEdit = true;
+          S.def = Settings();
+          S.set = S.def;
+          S.ui.def = S.def;
           S.loaded = true;
         }
-        // defaults come from game.txt, saved settings (if any) win
-        S.def = Settings();
-        S.def.sunElev = S.scene.sunElev;
-        S.def.sunAz = S.scene.sunAz;
-        std::string path = std::string(app->activity->internalDataPath) + "/settings.txt";
-        S.set = S.def;
-        loadSettings(path, S.set);
-        S.ui.def = S.def;
-        S.ui.savePath = path;
         S.ui.init();
         S.active = true;
       }
@@ -413,8 +533,31 @@ static bool callActivity(android_app* app, const char* method) {
   return ok;
 }
 
-// keys from your phone's keyboard (or a bluetooth keyboard) go into the code editor
+// keys from your phone's keyboard (or a bluetooth keyboard) go into the start screen dialogs or code editor
 static int32_t onKey(android_app* app, AInputEvent* e) {
+  if (S.ui.start.open) {
+    StartScreen& st = S.ui.start;
+    int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e), meta = AKeyEvent_getMetaState(e);
+    if (code == AKEYCODE_BACK) {
+      if (st.dialog == DLG_NONE && st.activeId.empty()) return 0;  // let Android leave the app
+      if (action == AKEY_EVENT_ACTION_UP) st.back();
+      return 1;
+    }
+    if (st.dialog != DLG_NEW && st.dialog != DLG_RENAME) return 0;
+    if (action != AKEY_EVENT_ACTION_DOWN) return 1;
+    if (code == AKEYCODE_DEL) { st.backspace(); return 1; }
+    if (code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER) { st.confirmDialog(); return 1; }
+    int u = unicodeFromKey(app, action, code, meta);
+    if (u >= 32 && u < 127) { st.typedText(std::string(1, (char)u)); return 1; }
+    return 0;
+  }
+  if (S.ui.exitPrompt) {
+    if (AKeyEvent_getKeyCode(e) == AKEYCODE_BACK) {
+      if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP) S.ui.exitPrompt = false;
+      return 1;
+    }
+    return 1;
+  }
   if (!S.ui.ed.open) return 0;                 // the game itself does not use the keyboard
   CodeEditor& ed = S.ui.ed;
   int code = AKeyEvent_getKeyCode(e), action = AKeyEvent_getAction(e), meta = AKeyEvent_getMetaState(e);
@@ -545,8 +688,9 @@ void android_main(android_app* app) {
     eglQuerySurface(S.dpy, S.surf, EGL_WIDTH, &S.w);
     eglQuerySurface(S.dpy, S.surf, EGL_HEIGHT, &S.h);
     // The phone's status bar is hidden while you play (STATUS BAR in settings), and whenever the UI is hidden.
-    // The code editor brings it back, because the phone keyboard needs the window to be able to shrink.
-    bool wantFull = (S.set.hideStatus != 0 || S.set.hideHud != 0) && !S.ui.ed.open;
+    // The code editor and start-screen name dialogs bring it back so the keyboard can shrink the window.
+    bool startKb = S.ui.start.open && (S.ui.start.dialog == DLG_NEW || S.ui.start.dialog == DLG_RENAME);
+    bool wantFull = (S.set.hideStatus != 0 || S.set.hideHud != 0) && !S.ui.ed.open && !startKb;
     if (wantFull != S.isFull) {
       S.isFull = wantFull;
       ANativeActivity_setWindowFlags(S.app->activity, wantFull ? AWINDOW_FLAG_FULLSCREEN : 0, wantFull ? 0 : AWINDOW_FLAG_FULLSCREEN);
@@ -561,35 +705,53 @@ void android_main(android_app* app) {
     }
     for (int i = 0; i < 4; i++) S.ui.inset[i] = S.inset[i];
 
-    if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
-    if (S.ui.ed.kbReq) {   // show / hide the phone's own keyboard for the code editor
-      bool show = S.ui.ed.kbReq == 1;
+    auto applyKbReq = [&](int& req) {
+      if (!req) return;
+      bool show = req == 1;
       if (!callActivity(S.app, show ? "showKeyboard" : "hideKeyboard")) {   // fallback to the old Android call
         if (show) ANativeActivity_showSoftInput(S.app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
         else ANativeActivity_hideSoftInput(S.app->activity, 0);
       }
-      S.ui.ed.kbReq = 0;
+      req = 0;
+    };
+    if (S.ui.start.cmd == ST_OPEN) {
+      S.ui.start.cmd = ST_NONE;
+      if (!S.ui.start.openId.empty()) loadExperience(S.ui.start.openId);
     }
-    {   // what you typed on the phone keyboard goes into the editor
+    if (S.ui.cmd) { handleCmd(S.ui.cmd); S.ui.cmd = CMD_NONE; }
+    applyKbReq(S.ui.start.kbReq);
+    applyKbReq(S.ui.ed.kbReq);
+    {   // what you typed on the phone keyboard goes into the active text box
       std::string typed;
       { std::lock_guard<std::mutex> lock(g_textMx); typed.swap(g_typed); }
-      if (!typed.empty() && S.ui.ed.open) S.ui.ed.typedText(typed);
+      if (!typed.empty()) {
+        if (S.ui.start.open) S.ui.start.typedText(typed);
+        else if (S.ui.ed.open) S.ui.ed.typedText(typed);
+      }
+    }
+    if (S.ui.start.open) {   // skip 3D scene & play loop while the start screen is visible
+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      glViewport(0, 0, S.w, S.h);
+      glClearColor(0.157f, 0.157f, 0.157f, 1.f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      StickView sv;
+      S.ui.frame(S.set, S.scene, S.sel, S.w, S.h, S.fps, sv);
+      eglSwapBuffers(S.dpy, S.surf);
+      continue;
     }
     if (S.ui.ed.cmd == ED_RUN) {   // RUN in the code editor: load the scripts, then play
       S.ui.ed.cmd = ED_NONE;
+      S.errToasts.clear();
       reloadZyo(S.am);
       std::string pe = zyoPeekError();
       if (!pe.empty()) {
         S.ui.ed.setError(pe);          // stay in the editor and show which line is wrong
+        drainZyoErrors(false);         // log all load errors to Console without popping a toast over the editor
       } else {
         S.ui.ed.open = false;
         if (S.ui.edit) S.ui.edit = false;   // the normal edit -> play step starts the game
         else startPlay(false);
       }
-    }
-    if (S.ui.toastTime <= 0) {   // ZyoSlash+ mistakes show up on screen with the line number
-      std::string ze = zyoTakeError();
-      if (!ze.empty()) S.ui.notify(ze.c_str(), 7.f);
     }
     if (S.sel >= (int)S.scene.objs.size() || S.sel < -2) S.sel = -1;
     const bool edit = S.ui.edit;
@@ -716,6 +878,12 @@ void android_main(android_app* app) {
     const Camera& seen = edit ? S.fcam : playView;
     S.ui.camYaw = seen.yaw; S.ui.camPitch = seen.pitch;   // for the X Y Z compass
     S.ren.draw(S.scene, seen, S.w, S.h, vr, S.set, pose, gz);
+
+    drainZyoErrors(!S.ui.ed.open);
+    if (!S.ui.ed.open && S.ui.toastTime <= 0 && !S.errToasts.empty()) {
+      S.ui.notify(S.errToasts.front().c_str(), 7.f, false);
+      S.errToasts.erase(S.errToasts.begin());
+    }
 
     StickView sv;
     sv.on = S.mt.id >= 0;

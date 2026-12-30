@@ -102,31 +102,46 @@ float axisParam(const float center[3], int axis, const Ray& r, bool* ok) {
   return (b * e - d) / den;
 }
 
-// writes the level in the same little language as game.txt
-bool saveLevel(const std::string& path, const Scene& sc) {
-  FILE* f = fopen(path.c_str(), "w");
-  if (!f) return false;
+// serializes the level in the same little language as game.txt
+std::string serializeLevel(const Scene& sc) {
+  std::string out;
+  char buf[256];
+  auto appendf = [&](const char* fmt, auto... args) {
+    int n = snprintf(buf, sizeof buf, fmt, args...);
+    if (n > 0) out.append(buf, std::min((size_t)n, sizeof buf - 1));
+  };
   static const char* MODELS[3] = {"capsule", "block", "egg"};
   const PlayerCfg& p = sc.player;
-  fprintf(f, "# minity v2 - saved from the editor\n");
-  fprintf(f, "player model %s\n", MODELS[p.model < 0 || p.model > 2 ? 0 : p.model]);
-  fprintf(f, "player color #%02x%02x%02x\n", (int)(p.col[0] * 255 + 0.5f), (int)(p.col[1] * 255 + 0.5f),
+  out += "# minity v2 - saved from the editor\n";
+  appendf("sun %.1f %.1f\n", sc.sunElev, sc.sunAz);
+  appendf("ground %s\n", sc.showGround ? "on" : "off");
+  appendf("camera %s %.2f\n", p.third ? "third" : "first", p.camDist);
+  appendf("player model %s\n", MODELS[p.model < 0 || p.model > 2 ? 0 : p.model]);
+  appendf("player color #%02x%02x%02x\n", (int)(p.col[0] * 255 + 0.5f), (int)(p.col[1] * 255 + 0.5f),
           (int)(p.col[2] * 255 + 0.5f));
-  fprintf(f, "player speed %.1f\nplayer jump %.1f\n", p.speed, p.jump);
-  fprintf(f, "player spawn %.2f %.2f %.2f\n", p.spawn[0], p.spawn[1], p.spawn[2]);
+  appendf("player speed %.1f\nplayer jump %.1f\n", p.speed, p.jump);
+  appendf("player spawn %.2f %.2f %.2f\n", p.spawn[0], p.spawn[1], p.spawn[2]);
   for (const Obj& o : sc.objs) {
-    fprintf(f, "make %s %s\n", o.name.c_str(), o.type.c_str());
-    fprintf(f, "move %s %.2f %.2f %.2f\n", o.name.c_str(), o.pos[0], o.pos[1], o.pos[2]);
-    fprintf(f, "scale %s %.2f %.2f %.2f\n", o.name.c_str(), o.scl[0], o.scl[1], o.scl[2]);
-    if (o.rot != 0) fprintf(f, "rotate %s %.1f\n", o.name.c_str(), o.rot);
-    fprintf(f, "color %s #%02x%02x%02x\n", o.name.c_str(), (int)(o.col[0] * 255 + 0.5f),
+    appendf("make %s %s\n", o.name.c_str(), o.type.c_str());
+    appendf("move %s %.2f %.2f %.2f\n", o.name.c_str(), o.pos[0], o.pos[1], o.pos[2]);
+    appendf("scale %s %.2f %.2f %.2f\n", o.name.c_str(), o.scl[0], o.scl[1], o.scl[2]);
+    if (o.rot != 0) appendf("rotate %s %.1f\n", o.name.c_str(), o.rot);
+    appendf("color %s #%02x%02x%02x\n", o.name.c_str(), (int)(o.col[0] * 255 + 0.5f),
             (int)(o.col[1] * 255 + 0.5f), (int)(o.col[2] * 255 + 0.5f));
   }
   for (const Rule& r : sc.rules) {
-    fprintf(f, "on %s %s %s", r.event.c_str(), r.target.c_str(), r.action.c_str());
-    for (const std::string& a : r.args) fprintf(f, " %s", a.c_str());
-    fprintf(f, "\n");
+    appendf("on %s %s %s", r.event.c_str(), r.target.c_str(), r.action.c_str());
+    for (const std::string& a : r.args) { out += ' '; out += a; }
+    out += '\n';
   }
-  fclose(f);
-  return true;
+  return out;
+}
+
+bool saveLevel(const std::string& path, const Scene& sc) {
+  std::string data = serializeLevel(sc);
+  FILE* f = fopen(path.c_str(), "wb");
+  if (!f) return false;
+  bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+  if (fclose(f) != 0) ok = false;
+  return ok;
 }

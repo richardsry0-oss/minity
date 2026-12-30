@@ -30,8 +30,10 @@ static bool runScript(AAssetManager* am, const string& file, Scene& sc, int dept
 
 static string g_userDir;              // scripts you wrote in the in-app editor
 static vector<string> g_zyoNames;     // .zyo files that game.txt loads, in order
+static bool g_allowAssetScripts = true;
 
 void setUserScriptDir(const string& dir) { g_userDir = dir; }
+void setScriptFallbackAssets(bool allow) { g_allowAssetScripts = allow; }
 
 static bool readUserFile(const string& name, string& out) {
   if (g_userDir.empty()) return false;
@@ -93,6 +95,8 @@ static void runText(AAssetManager* am, const string& txt, Scene& sc, int depth) 
       }
     } else if (p[0] == "sun" && p.size() >= 3) {
       sc.sunElev = num(p[1]); sc.sunAz = num(p[2]);
+    } else if (p[0] == "ground" && p.size() >= 2) {
+      sc.showGround = (p[1] != "off" && p[1] != "0");
     } else if (p[0] == "make" && p.size() >= 3) {
       Obj n; n.name = p[1]; n.type = p[2];
       sc.objs.push_back(n);
@@ -142,13 +146,31 @@ bool loadLevel(AAssetManager* am, const std::string& path, Scene& sc) {
   return true;
 }
 
-// (Re)load every ZyoSlash+ script: the ones game.txt loads, then any new ones you made in the editor
+// Loads a self-contained experience scene without merging the built-in game.txt.
+bool loadExperienceLevel(AAssetManager* am, const std::string& path, Scene& sc) {
+  sc = Scene();
+  zyoClear();
+  g_zyoNames.clear();
+  FILE* f = fopen(path.c_str(), "r");
+  if (!f) return false;
+  string txt;
+  char buf[1024];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) txt.append(buf, n);
+  fclose(f);
+  runText(am, txt, sc, 1);
+  return true;
+}
+
+// (Re)load every ZyoSlash+ script: the ones game.txt loads (if allowed), then any in the active scripts dir
 void reloadZyo(AAssetManager* am) {
   zyoClear();
-  for (const string& n : g_zyoNames) {
-    string t;
-    if (readUserFile(n, t) || readAsset(am, n, t)) zyoAdd(n, t);
-    else zyoFail(n, "file not found");
+  if (g_allowAssetScripts) {
+    for (const string& n : g_zyoNames) {
+      string t;
+      if (readUserFile(n, t) || readAsset(am, n, t)) zyoAdd(n, t);
+      else zyoFail(n, "file not found");
+    }
   }
   if (g_userDir.empty()) return;
   DIR* d = opendir(g_userDir.c_str());
@@ -156,8 +178,9 @@ void reloadZyo(AAssetManager* am) {
   vector<string> extra;
   while (dirent* e = readdir(d)) {
     string nm = e->d_name;
-    if (nm.size() > 4 && nm.compare(nm.size() - 4, 4, ".zyo") == 0 &&
-        find(g_zyoNames.begin(), g_zyoNames.end(), nm) == g_zyoNames.end())
+    bool listed = g_allowAssetScripts &&
+                  find(g_zyoNames.begin(), g_zyoNames.end(), nm) != g_zyoNames.end();
+    if (nm.size() > 4 && nm.compare(nm.size() - 4, 4, ".zyo") == 0 && !listed)
       extra.push_back(nm);
   }
   closedir(d);
